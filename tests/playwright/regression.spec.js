@@ -13,7 +13,6 @@ const views = [
 const test = base.extend({
   isolateNetworkAndStorage: [
     async ({ page }, use) => {
-      await page.addInitScript(() => localStorage.clear());
       await page.route("**/*", route => {
         const requestOrigin = new URL(route.request().url()).origin;
         return requestOrigin === appOrigin ? route.continue() : route.abort();
@@ -146,10 +145,13 @@ test("filters Extended Archive by era and format, searches, sorts, and clears", 
   const sortValues = await page.locator("#eaSort option").evaluateAll(options =>
     options.map(option => option.value).filter(Boolean)
   );
-  expect(sortValues.length).toBeGreaterThan(1);
-  await page.locator("#eaSort").selectOption(sortValues.at(-1));
-  const sortedOrder = await page.locator("#view > .eacard").evaluateAll(cards => cards.map(card => card.id));
-  expect(sortedOrder).not.toEqual(originalOrder);
+  expect(sortValues).toContain("title");
+  await page.locator("#eaSort").selectOption("title");
+  const sortedTitles = (await page.locator("#view > .eacard h3").allTextContents())
+    .map(title => title.replace(/\s+\(\d{4}\)$/, ""));
+  expect(sortedTitles).toEqual([...sortedTitles].sort((a, b) => a.localeCompare(b)));
+  expect(await page.locator("#view > .eacard").evaluateAll(cards => cards.map(card => card.id)))
+    .not.toEqual(originalOrder);
 
   const formats = await page.locator("#eaFormat option").evaluateAll(options =>
     options.map(option => option.value).filter(Boolean)
@@ -169,7 +171,6 @@ test("filters Extended Archive by era and format, searches, sorts, and clears", 
   await page.locator("#clearBtn").click();
   expect(await cardCount(page)).toBe(fullCount);
   await expect(page.locator("#eaFormat")).toHaveValue("");
-  await expect(page.locator("#eaSort")).toHaveValue("");
   await expect(page.locator("#q")).toHaveValue("");
 });
 

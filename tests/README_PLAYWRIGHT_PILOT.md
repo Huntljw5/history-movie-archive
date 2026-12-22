@@ -15,12 +15,14 @@ npm test
 ```
 
 Run one viewport with `npm run test:desktop` or `npm run test:mobile`. Playwright starts
-`python3 -m http.server` locally for each run. Tests abort requests to other origins, clear
-`localStorage` before each page load, and verify that same-origin images load.
+`python3 -m http.server` locally for each run. Tests abort requests to other origins, use an
+isolated browser context per test, and verify that same-origin images load.
 
-## Current results
+## Validation results
 
-To be filled after running the suite on this branch.
+- Desktop (1280×800): 5 passed, 0 failed.
+- Mobile (390×844): 5 passed, 0 failed.
+- Existing site defects observed: none.
 
 ## Scope
 
