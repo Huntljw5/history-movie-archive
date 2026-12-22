@@ -8,4 +8,24 @@ This is an isolated pilot branch, `dev/link-health-pilot-002`, cut from `main`.
 - The harness never edits or replaces URLs in source files.
 - No merges, deploys, or GitHub Actions changes as part of this pilot.
 
-Run instructions will be added alongside the test suite.
+Install the test dependency and run the zero-network suite:
+
+```sh
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+Run the read-only CSV audit with configurable field-to-column mappings:
+
+```sh
+python tools/link_health.py --csv archive.csv --id-column film_id \
+  --youtube-column trailer=trailer_url \
+  --url-column accuracy=accuracy_source --url-column article=article_url \
+  --asset-column poster=poster_path --base-dir . \
+  --format json --output link-health.json
+```
+
+Use `--format csv` or `--format markdown` for alternate reports. Set
+`--checked-at 2025-01-02T03:04:05Z` to reproduce an exact timestamp in reports. YouTube URLs
+use YouTube's oEmbed JSON endpoint; Amazon URLs are skipped before any request.
+Only the report destination is written; the input CSV is never changed.
