@@ -162,6 +162,22 @@ details.acc p{margin:0 0 6px;font-size:14.5px}
 .book .bt{font-family:var(--serif);font-weight:700;font-size:17px}
 footer{border-top:1px solid var(--line);margin-top:40px;padding:20px 0 34px;color:var(--muted);font-size:13px}
 .empty{grid-column:1/-1;text-align:center;padding:36px;color:var(--muted);border:1px dashed var(--line);border-radius:8px}
+/* Extended Archive */
+.ea-grid{grid-template-columns:repeat(auto-fill,minmax(340px,1fr))}
+.eacard{display:grid;grid-template-columns:96px minmax(0,1fr);column-gap:14px;row-gap:6px;align-content:start}
+.eacard .poster{grid-row:1/span 3;width:96px;aspect-ratio:2/3;border-radius:5px;overflow:hidden;border:1px solid var(--line);background:var(--bg2);display:grid;place-items:center;font-family:var(--serif);font-weight:700;color:var(--brass);font-size:24px;text-align:center}
+.eacard .poster img{width:100%;height:100%;object-fit:cover;display:block}
+.eacard .kicker,.eacard h3,.eacard .film-submeta{grid-column:2}
+.eacard .kv,.eacard .ea-event,.eacard .why,.eacard .ea-acc,.eacard .ea-links,.eacard .cardfoot{grid-column:1/-1}
+.eacard .kv{margin:4px 0 2px}
+.badge.ea-ext{border-style:dashed;border-color:var(--brass);color:var(--brass);background:transparent}
+.ea-acc{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.ea-acc div{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:13.5px}
+.ea-acc h4{margin:0 0 4px;font-family:var(--serif);font-size:13.5px;color:var(--brass)}
+.ea-acc p{margin:0}
+.ea-links{display:flex;flex-wrap:wrap;gap:8px}
+.ea-note{font-size:13.5px;color:var(--muted);margin:0 0 10px}
+@media (max-width:520px){.ea-acc{grid-template-columns:1fr}}
 @media (max-width:960px){.grid{grid-template-columns:1fr}}
 @media (max-width:680px){
   h1{font-size:22px}
@@ -211,6 +227,7 @@ footer{border-top:1px solid var(--line);margin-top:40px;padding:20px 0 34px;colo
       <button role="tab" data-view="films" aria-selected="false">All Films</button>
       <button role="tab" data-view="timeline" aria-selected="false">Timeline</button>
       <button role="tab" data-view="books" aria-selected="false">Reading List (270 Books)</button>
+      <button role="tab" data-view="extended" aria-selected="false">Extended Archive (225)</button>
     </nav>
   </div>
 </header>
@@ -232,6 +249,21 @@ footer{border-top:1px solid var(--line);margin-top:40px;padding:20px 0 34px;colo
     <button class="btn" id="clearBtn">Clear</button>
   </section>
 
+  <section class="filters eabar" id="eaBar" aria-label="Extended Archive controls" hidden>
+    <select id="eaFormat" aria-label="Format">
+      <option value="">All formats</option>
+      <option value="Feature Film">Film</option>
+      <option value="Miniseries">Miniseries</option>
+      <option value="Documentary">Documentary</option>
+      <option value="Documentary Series">Docuseries</option>
+    </select>
+    <select id="eaSort" aria-label="Sort">
+      <option value="year">Sort: Release Year (newest first)</option>
+      <option value="depicted">Sort: Depicted Period (earliest first)</option>
+      <option value="rating">Sort: IMDb Rating (highest first)</option>
+      <option value="title">Sort: Title (A–Z)</option>
+    </select>
+  </section>
   <section class="pillbar" id="pillBar" aria-label="Quick filter pills"></section>
   <div class="count" id="count"></div>
   <section class="grid" id="view"></section>
@@ -485,6 +517,7 @@ function renderHero(){
   else if (view === "collections") copy = "<h2>" + DATA.collections.length + " curated collections</h2><p>" + DATA.pairs.length + " double features spanning " + DATA.films.length + " films from Thermopylae (480 BCE) to the Korengal Valley.</p>";
   else if (view === "timeline") copy = "<h2>Chronological Timeline (480 BCE \u2013 2020)</h2><p>All " + DATA.films.length + " films ordered by depicted historical date, grouped by era, with undated and hypothetical Cold War scenarios at the end.</p>";
   else if (view === "books") copy = "<h2>Read the Book, Watch the Film (" + DATA.films.length + " Books)</h2><p>Every film in the guide is paired with a verified companion history book, biography, or primary source. Filter by relationship or jump straight to the matching film.</p>";
+  else if (view === "extended") copy = "<h2>Extended Archive: 225 more historical titles</h2><p>These are standalone picks that are not part of the " + DATA.pairs.length + " paired Double Features. Each carries the same style of balanced accuracy notes (what it gets right / what it invents or changes). Together with the " + DATA.films.length + " paired films, the catalog holds <strong>" + (DATA.films.length + 225) + " titles</strong>.</p>";
   else copy = "<h2>All " + DATA.films.length + " films</h2><p>Filter by era, perspective, intensity or accuracy tier. Open a film for its spoiler-free reason to watch, sourced accuracy notes and companion book.</p>";
 
   const spinHtml = (view === "pairs" || view === "collections" || view === "films")
@@ -502,7 +535,9 @@ function renderHero(){
 function renderPills(){
   const bar = document.getElementById("pillBar");
   const fl = filters();
-  if (view === "books"){
+  if (view === "extended"){
+    renderExtendedPills();
+  } else if (view === "books"){
     bar.style.display = "";
     bar.innerHTML = '<span class="pill-group-lbl">Relation:</span>' +
       '<button class="pill" data-bookrel="" aria-pressed="' + (activeBookRel === "" ? "true" : "false") + '">All (' + DATA.films.length + ")</button>" +
@@ -527,6 +562,139 @@ function renderPills(){
   }
 }
 
+// ---------------------------------------------------------------------------
+// Extended Archive (225 unpaired titles) - loaded on demand from extended_archive.json
+// ---------------------------------------------------------------------------
+let EA = null;            // parsed extended_archive.json
+let eaState = "idle";     // idle | loading | ready | error
+let eaBucket = "";
+const EA_FMT_LABEL = {"Feature Film": "Film", "Miniseries": "Miniseries", "Documentary": "Documentary", "Documentary Series": "Docuseries"};
+
+function loadExtended(){
+  if (eaState === "loading" || eaState === "ready") return;
+  eaState = "loading";
+  fetch("extended_archive.json", {cache: "no-cache"})
+    .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+    .then(j => {
+      if (!j || !Array.isArray(j.titles)) throw new Error("bad payload");
+      EA = j; eaState = "ready";
+      if (view === "extended") render();
+    })
+    .catch(() => { eaState = "error"; if (view === "extended") render(); });
+}
+
+function eaFmtLabel(f){ return EA_FMT_LABEL[f] || f || ""; }
+
+function eaRuntime(t){
+  if (!t.runtime_min) return "";
+  return (t.format === "Miniseries" || t.format === "Documentary Series") ? (t.runtime_min + " min (total)") : (t.runtime_min + " min");
+}
+
+function eaPoster(t){
+  const init = esc(initialsOf(t.title));
+  if (!t.poster_local) return '<div class="poster ea-fallback" role="img" aria-label="' + esc(t.title) + ' (poster not available)">' + init + "</div>";
+  return '<div class="poster"><img src="' + esc(t.poster_local) + '" alt="' + esc(t.title) + ' poster" loading="lazy" onerror="var p=this.parentElement;p.textContent=\'' + init + '\'"></div>';
+}
+
+function eaText(t){
+  return [t.title, t.original_title, t.director, t.historical_event, t.conflict, t.country, t.why_watch, String(t.release_year)].join(" ").toLowerCase();
+}
+
+function eaDepictedKey(t){
+  if (t.year_depicted_start === "" || t.year_depicted_start == null) return null;
+  const n = Number(t.year_depicted_start);
+  return Number.isNaN(n) ? null : n;
+}
+
+function eaStateBtns(id){
+  return '<button class="btn ' + (saved.has(id) ? "on" : "") + '" data-save="' + esc(id) + '">' + (saved.has(id) ? "\u2605 Saved" : "\u2606 Save") + "</button>" +
+    '<button class="btn ' + (watched.has(id) ? "on" : "") + '" data-watch="' + esc(id) + '">' + (watched.has(id) ? "\u2713 Watched" : "Mark watched") + "</button>";
+}
+
+function eaCard(t){
+  const sub = [t.director ? esc(t.director) : "", eaRuntime(t) ? esc(eaRuntime(t)) : "", t.content_rating ? esc(t.content_rating) : ""].filter(Boolean).join(" \u00b7 ");
+  const orig = (t.original_title && t.original_title !== t.title) ? '<div class="meta">Original title: ' + esc(t.original_title) + "</div>" : "";
+  const depicted = (t.year_depicted_start !== "" && t.year_depicted_start != null) ? '<span class="badge">Depicted: ' + esc(fmtYearSpan(t)) + "</span>" : "";
+  const place = [t.country, t.language].filter(Boolean).map(esc).join(" \u00b7 ");
+  const srcs = String(t.accuracy_source || "").split(";").map(u => u.trim()).filter(u => (u.startsWith("http://") || u.startsWith("https://")));
+  const links = [];
+  if (t.imdb_url) links.push('<a class="btn" href="' + esc(t.imdb_url) + '" target="_blank" rel="noopener">IMDb' + (t.imdb_rating ? " (" + esc(t.imdb_rating) + ")" : "") + " \u2197</a>");
+  srcs.forEach(u => links.push('<a class="btn" href="' + esc(u) + '" target="_blank" rel="noopener">Accuracy source \u2197</a>'));
+  return '<article class="card eacard" id="ea-' + esc(t.film_id) + '">' +
+    eaPoster(t) +
+    '<div class="kicker"><span>' + esc(t.ea_bucket ? t.ea_bucket + " \u00b7 " + t.ea_bucket_label : t.ea_bucket_label) + '</span><span class="badge">' + esc(eaFmtLabel(t.format)) + "</span></div>" +
+    "<h3>" + esc(t.title) + ' <span class="meta">(' + esc(t.release_year) + ")</span></h3>" +
+    orig +
+    (sub ? '<div class="meta film-submeta">' + sub + "</div>" : "") +
+    '<div class="kv"><span class="badge ea-ext">Extended Archive \u00b7 unpaired</span>' +
+      (t.accuracy_tier ? '<span class="badge brass">Accuracy: ' + esc(t.accuracy_tier) + "</span>" : "") +
+      (t.imdb_rating ? '<span class="badge">IMDb ' + esc(t.imdb_rating) + "</span>" : "") +
+      depicted + (t.perspective ? '<span class="badge">' + esc(t.perspective) + "</span>" : "") + "</div>" +
+    (t.historical_event ? '<p class="meta ea-event"><strong>' + esc(t.historical_event) + "</strong>" + (place ? " \u00b7 " + place : "") + "</p>" : (place ? '<p class="meta ea-event">' + place + "</p>" : "")) +
+    (t.why_watch ? '<p class="why"><strong>Why watch:</strong> ' + esc(t.why_watch) + "</p>" : "") +
+    ((t.what_it_gets_right || t.what_it_invents) ? '<div class="ea-acc">' +
+      (t.what_it_gets_right ? "<div><h4>What it gets right</h4><p>" + esc(t.what_it_gets_right) + "</p></div>" : "") +
+      (t.what_it_invents ? "<div><h4>What it invents or changes</h4><p>" + esc(t.what_it_invents) + "</p></div>" : "") +
+    "</div>" : "") +
+    (links.length ? '<div class="ea-links">' + links.join("") + "</div>" : "") +
+    '<div class="cardfoot">' + eaStateBtns(t.film_id) + "</div>" +
+  "</article>";
+}
+
+function renderExtendedPills(){
+  const bar = document.getElementById("pillBar");
+  bar.style.display = "";
+  if (!EA){ bar.innerHTML = ""; bar.style.display = "none"; return; }
+  const q = document.getElementById("q").value.trim();
+  const fmt = document.getElementById("eaFormat").value;
+  bar.innerHTML = '<span class="pill-group-lbl">Era:</span>' +
+    '<button class="pill" data-ea-bucket="" aria-pressed="' + (eaBucket === "" ? "true" : "false") + '">All (' + EA.titles.length + ")</button>" +
+    (EA.buckets || []).map(b => '<button class="pill" data-ea-bucket="' + esc(b.id) + '" aria-pressed="' + (eaBucket === b.id ? "true" : "false") + '" title="' + esc(b.label) + '">' + esc(b.id + " " + b.label) + " (" + b.count + ")</button>").join("") +
+    ((eaBucket || fmt || q) ? '<span class="pill-sep"></span><button class="pill" data-ea-clear="1">Clear</button>' : "");
+}
+
+function renderExtended(){
+  const v = document.getElementById("view");
+  const cnt = document.getElementById("count");
+  v.className = "grid ea-grid";
+  if (eaState !== "ready"){
+    loadExtended();
+    v.innerHTML = eaState === "error"
+      ? '<div class="empty">Extended Archive could not be loaded. <button class="btn" data-ea-retry="1">Try again</button></div>'
+      : '<div class="empty">Loading the Extended Archive\u2026</div>';
+    cnt.textContent = "";
+    return;
+  }
+  const q = document.getElementById("q").value.trim().toLowerCase();
+  const fmt = document.getElementById("eaFormat").value;
+  const sort = document.getElementById("eaSort").value;
+  let list = EA.titles.filter(t =>
+    (!eaBucket || t.ea_bucket === eaBucket) &&
+    (!fmt || t.format === fmt) &&
+    (!q || eaText(t).includes(q))
+  );
+  const byTitle = (a, b) => String(a.title).localeCompare(String(b.title));
+  if (sort === "title") list.sort(byTitle);
+  else if (sort === "rating") list.sort((a, b) => (Number(b.imdb_rating) || -1) - (Number(a.imdb_rating) || -1) || byTitle(a, b));
+  else if (sort === "depicted") list.sort((a, b) => {
+    const ka = eaDepictedKey(a), kb = eaDepictedKey(b);
+    if (ka === null && kb === null) return byTitle(a, b);
+    if (ka === null) return 1;
+    if (kb === null) return -1;
+    return ka - kb || byTitle(a, b);
+  });
+  else list.sort((a, b) => (Number(b.release_year) || 0) - (Number(a.release_year) || 0) || byTitle(a, b));
+  v.innerHTML = '<p class="ea-note" style="grid-column:1/-1">Standalone picks outside the curated Double Features. Save and Mark watched use the same list as the rest of the guide.</p>' +
+    (list.map(eaCard).join("") || '<div class="empty">No Extended Archive titles match these filters.</div>');
+  cnt.textContent = list.length + " of " + EA.titles.length + " Extended Archive titles";
+}
+
+function clearExtendedFilters(){
+  eaBucket = "";
+  document.getElementById("eaFormat").value = "";
+  document.getElementById("q").value = "";
+}
+
 let view = "pairs";
 let highlight = "";
 
@@ -535,7 +703,19 @@ function render(){
   renderPills();
   const fl = filters();
   const isBooks = view === "books";
-  ["fEra","fPersp","fInt","fAcc"].forEach(id => document.getElementById(id).style.display = isBooks ? "none" : "");
+  const isExt = view === "extended";
+  ["fEra","fPersp","fInt","fAcc"].forEach(id => document.getElementById(id).style.display = (isBooks || isExt) ? "none" : "");
+  ["fColl"].forEach(id => document.getElementById(id).style.display = isExt ? "none" : "");
+  document.querySelectorAll("#filterBar .toggle").forEach(el => el.style.display = isExt ? "none" : "");
+  document.getElementById("eaBar").hidden = !isExt;
+  document.getElementById("q").placeholder = isExt ? "Search Extended Archive: title, director, event..." : "Search title, director, event, book, author...";
+  if (isExt){
+    const tb = document.getElementById("tonightBox"); tb.hidden = true;
+    renderHero(); renderPills(); renderExtended();
+    return;
+  } else if (tonightPairId) {
+    document.getElementById("tonightBox").hidden = false;
+  }
   const v = document.getElementById("view");
   v.className = "grid" + (view === "films" ? " films-grid" : view === "books" ? " books-grid" : view === "timeline" ? " timeline-list" : "");
   let n = 0;
@@ -711,7 +891,7 @@ function route(){
   } else if ((m = h.match(/^#pair=(.+)$/))){
     const id = m[1].toUpperCase();
     if (P[id]){ if (view !== "pairs" && view !== "collections") view = "pairs"; highlight = "pair:" + id; syncTabs(); render(); scrollToEl("pair-" + id); }
-  } else if ((m = h.match(/^#view=(pairs|collections|films|timeline|books)$/))){
+  } else if ((m = h.match(/^#view=(pairs|collections|films|timeline|books|extended)$/))){
     view = m[1]; syncTabs(); render();
   } else { syncTabs(); render(); }
 }
@@ -724,6 +904,7 @@ function clearAllFilters(){
   document.getElementById("fSaved").checked = false;
   document.getElementById("fWatched").checked = false;
   activeBookRel = "";
+  clearExtendedFilters();
   render();
 }
 
@@ -735,6 +916,9 @@ document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => {
   document.getElementById(id).addEventListener("change", render);
 });
 document.getElementById("clearBtn").onclick = clearAllFilters;
+["eaFormat","eaSort"].forEach(id => {
+  document.getElementById(id).addEventListener("change", render);
+});
 
 function copyText(text){
   if (navigator.clipboard && navigator.clipboard.writeText){
@@ -751,8 +935,11 @@ function fallbackCopy(text){
 }
 
 document.body.addEventListener("click", e => {
-  const t = e.target.closest("[data-film],[data-save],[data-watch],[data-share],[data-close],[data-goto-pair],[data-acc-pill],[data-persp-pill],[data-bookrel],[data-pill-clear],[data-lens-key]");
+  const t = e.target.closest("[data-film],[data-save],[data-watch],[data-share],[data-close],[data-goto-pair],[data-acc-pill],[data-persp-pill],[data-bookrel],[data-pill-clear],[data-lens-key],[data-ea-bucket],[data-ea-clear],[data-ea-retry]");
   if (!t) return;
+  if (t.dataset.eaBucket !== undefined){ eaBucket = t.dataset.eaBucket; render(); return; }
+  if (t.hasAttribute("data-ea-clear")){ clearExtendedFilters(); render(); return; }
+  if (t.hasAttribute("data-ea-retry")){ eaState = "idle"; render(); return; }
   if (t.hasAttribute("data-close")){ const d = document.getElementById("dlg"); if (d.open) d.close(); }
   if (t.dataset.film){ openFilm(t.dataset.film); setHash("#film=" + t.dataset.film); }
   if (t.dataset.gotoPair){ location.hash = "#pair=" + t.dataset.gotoPair; }
