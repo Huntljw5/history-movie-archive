@@ -1,11 +1,28 @@
-# Pilot #3 — Playwright desktop + 390px mobile regression suite (isolated branch)
+# Pilot #3 — Playwright desktop + 390px mobile regression suite
 
-This branch, `dev/playwright-pilot-003`, was created from `main` (eb1cf2b) as an isolated
-development branch for Copilot Coding Agent Pilot #3.
+This suite exercises the existing static site at desktop (1280×800) and mobile (390×844)
+viewports. It covers Double Features, Collections, All Films, Timeline, Reading List, and
+Extended Archive.
 
-Scope: Playwright regression tests and test setup only, run against a local HTTP server of
-this static site at desktop (1280x800) and mobile (390x844) viewports.
+## Setup and commands
 
-Out of scope: changes to `index.html`, live site assets, catalog data, GitHub Actions,
-`main`, or the prior pilot branches (`dev/validator-pilot-001`, `dev/link-health-pilot-002`).
-No merges and no deploys from this pilot.
+Requirements: Node.js/npm, Python 3, and Playwright's Chromium browser.
+
+```sh
+npm ci
+npx playwright install chromium
+npm test
+```
+
+Run one viewport with `npm run test:desktop` or `npm run test:mobile`. Playwright starts
+`python3 -m http.server` locally for each run. Tests abort requests to other origins, clear
+`localStorage` before each page load, and verify that same-origin images load.
+
+## Current results
+
+To be filled after running the suite on this branch.
+
+## Scope
+
+Tests and test setup only. Do not change `index.html`, live site assets, catalog data,
+GitHub Actions, `main`, or the prior pilot branches. No merges or deploys.
