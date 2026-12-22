@@ -34,6 +34,18 @@ def test_cross_catalog_overlap_names_field_and_row(extended_data, key, value):
     assert key in result.stdout and value in result.stdout and enriched[0]["film_id"] in result.stdout
 
 
+@pytest.mark.parametrize(("key", "value"), [("film_id", "FAKE-1"), ("imdb_id", "tt9000001")])
+def test_overlap_with_paired_master_csv(master_data, extended_data, tmp_path, key, value):
+    base, enriched, _, _, save, _ = extended_data
+    base[0][key] = enriched[0][key] = value
+    save()
+    result = run(EXTENDED, "--baseline", tmp_path / "base.csv", "--enriched", tmp_path / "enriched.csv",
+                 "--master", tmp_path / "hw_films_master.csv", "--pinned", tmp_path / "pinned.csv",
+                 "--expected-rows", 1, "--poster-dir", "", "--output", "")
+    assert result.returncode != 0
+    assert key in result.stdout and value in result.stdout and enriched[0]["film_id"] in result.stdout
+
+
 @pytest.mark.parametrize(("field", "value"), [("content_rating", "Unrated"), ("imdb_rating", "Unrated"),
                                              ("notes", "happyhousew0c-20")])
 def test_invalid_values_name_field_and_row(extended_data, field, value):
