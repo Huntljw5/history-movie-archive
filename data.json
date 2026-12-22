@@ -7309,7 +7309,7 @@
    "accuracy_tier": "Mostly Accurate",
    "what_it_gets_right": "On D-Day, Lieutenant Richard Winters led paratroopers against four German howitzers at Brécourt Manor. The guns covered a causeway from Utah Beach.",
    "what_it_invents": "The original end card for “Carentan” mistakenly says Albert Blithe died in 1948. He returned to Army service and died in 1967.",
-   "accuracy_source": "https://www.army.mil/article/81406; https://taskandpurpose.com/culture/real-life-soldiers-band-of-brothers-ww2-easy-company/; https://news-old.mst.edu/2009/07/military_historians_latest_boo/",
+   "accuracy_source": "https://www.army.mil/article/81406; https://taskandpurpose.com/culture/real-life-soldiers-band-of-brothers-ww2-easy-company/; https://www.newswise.com/articles/military-historians-latest-book-uncovers-band-of-brothers-falsehood",
    "disputed_note": "Stephen Ambrose credited Easy Company with taking Berchtesgaden. John C. McManus cites unit records placing the 7th Infantry Regiment there first. The dispute concerns the town itself.",
    "pair_id": "P56",
    "pair_role": "A",
@@ -7338,7 +7338,7 @@
    "sources": [
     "https://www.army.mil/article/81406",
     "https://taskandpurpose.com/culture/real-life-soldiers-band-of-brothers-ww2-easy-company/",
-    "https://news-old.mst.edu/2009/07/military_historians_latest_boo/"
+    "https://www.newswise.com/articles/military-historians-latest-book-uncovers-band-of-brothers-falsehood"
    ],
    "poster_local": "posters/hw_band_of_brothers_2001.jpg"
   },
@@ -7710,7 +7710,7 @@
    "accuracy_tier": "High",
    "what_it_gets_right": "In 1779, Continental troops under John Sullivan and James Clinton burned towns and destroyed crops in Seneca and Cayuga country. The campaign followed raids by Loyalists and their Indigenous allies in 1778.",
    "what_it_invents": "Drone shots of formations use reenactors. The filmmakers combine staged action, digital effects and period art to reconstruct how battles unfolded.",
-   "accuracy_source": "https://home.nps.gov/articles/000/the-clinton-sullivan-campaign-of-1779.htm; https://www.pbs.org/video/inside-look-making-the-revolution-yiulqe/; https://www.pbs.org/video/the-american-revolution-episode-4-conquer-by-a-drawn-game/",
+   "accuracy_source": "https://www.nps.gov/articles/000/the-clinton-sullivan-campaign-of-1779.htm; https://www.pbs.org/video/inside-look-making-the-revolution-yiulqe/; https://www.pbs.org/video/the-american-revolution-episode-4-conquer-by-a-drawn-game/",
    "disputed_note": "",
    "pair_id": "P59",
    "pair_role": "B",
@@ -7737,7 +7737,7 @@
    "source_models": "ChatGPT",
    "notes": "Documentary series, 6 episodes. PBS total 11h 55m 14s. Main chronology runs through Washington’s 1789 inauguration, with later events in the epilogue. ISBN is the 2017 paperback.",
    "sources": [
-    "https://home.nps.gov/articles/000/the-clinton-sullivan-campaign-of-1779.htm",
+    "https://www.nps.gov/articles/000/the-clinton-sullivan-campaign-of-1779.htm",
     "https://www.pbs.org/video/inside-look-making-the-revolution-yiulqe/",
     "https://www.pbs.org/video/the-american-revolution-episode-4-conquer-by-a-drawn-game/"
    ],
@@ -8410,8 +8410,8 @@
    "amazon_bluray_url": "",
    "poster_url": "https://media.themoviedb.org/t/p/w500/wIKQRtc2kKiBmBnkOjjvMqIDfah.jpg",
    "poster_source": "TMDB",
-   "trailer_url": "",
-   "trailer_channel": "",
+   "trailer_url": "https://www.youtube.com/watch?v=_RYcKCtbFpE",
+   "trailer_channel": "Cream",
    "stream_free": "",
    "stream_paid": "",
    "rent_buy": "",
@@ -8526,8 +8526,8 @@
    "amazon_bluray_url": "",
    "poster_url": "https://upload.wikimedia.org/wikipedia/en/3/36/Revolution_imp.jpg",
    "poster_source": "Wikipedia",
-   "trailer_url": "",
-   "trailer_channel": "",
+   "trailer_url": "https://www.youtube.com/watch?v=XOJpN9GnGw4",
+   "trailer_channel": "BFITrailers",
    "stream_free": "",
    "stream_paid": "",
    "rent_buy": "",
@@ -8756,8 +8756,8 @@
    "amazon_bluray_url": "",
    "poster_url": "https://upload.wikimedia.org/wikipedia/en/3/3d/The_Wind_That_Shakes_the_Barley_poster.jpg",
    "poster_source": "Wikipedia",
-   "trailer_url": "",
-   "trailer_channel": "",
+   "trailer_url": "https://www.youtube.com/watch?v=6yvHe_ksnDA",
+   "trailer_channel": "Volta VOD",
    "stream_free": "",
    "stream_paid": "",
    "rent_buy": "",
