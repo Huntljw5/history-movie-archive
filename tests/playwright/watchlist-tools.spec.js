@@ -91,7 +91,7 @@ test("copy fallback exposes selectable text when both clipboard methods fail", a
 
 test("syllabus, print, exports, and responsive layout", async ({ page, context }, info) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await seed(page, ["P01", "hw:the-300-spartans:1962", "hw:troy:2004"]);
+  await seed(page, ["P01", "hw:troy:2004"]);
   await page.goto("/");
   await page.getByRole("button", { name: "Study Syllabus" }).click();
   const dialog = page.locator("#wlSyllabusDlg");
@@ -103,6 +103,7 @@ test("syllabus, print, exports, and responsive layout", async ({ page, context }
   await expect(page.locator("#wlTools")).toBeHidden();
   await expect(dialog.locator(".wl-actions")).toBeHidden();
   await expect(dialog).toBeVisible();
+  await expect(dialog.locator("a").first()).toHaveCSS("color", "rgb(0, 0, 0)");
   await page.emulateMedia({ media: "screen" });
   await dialog.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "Copy Markdown" }).click();
@@ -115,6 +116,7 @@ test("syllabus, print, exports, and responsive layout", async ({ page, context }
   const bytes = fs.readFileSync(await csv.path());
   expect([...bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
   expect(bytes.toString("utf8")).toContain('"saved_id","saved_kind","title"');
+  expect(bytes.toString("utf8").trimEnd().split("\r\n")).toHaveLength(4);
   const mdDownload = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download Markdown" }).click();
   expect((await mdDownload).suggestedFilename()).toMatch(/\.md$/);
