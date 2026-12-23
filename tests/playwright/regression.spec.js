@@ -21,20 +21,23 @@ const test = base.extend({
     },
     { auto: true }
   ],
-  browserErrors: async ({ page }, use) => {
-    const errors = { page: [], console: [] };
-    page.on("pageerror", error => errors.page.push(error.message));
-    page.on("console", message => {
-      if (message.type() !== "error") return;
-      const source = message.location().url;
-      if (source.startsWith(appOrigin) || (!source && !message.text().startsWith("Failed to load resource:"))) {
-        errors.console.push(message.text());
-      }
-    });
-    await use(errors);
-    expect(errors.page, "uncaught page errors").toEqual([]);
-    expect(errors.console, "console JavaScript errors").toEqual([]);
-  }
+  browserErrors: [
+    async ({ page }, use) => {
+      const errors = { page: [], console: [] };
+      page.on("pageerror", error => errors.page.push(error.message));
+      page.on("console", message => {
+        if (message.type() !== "error") return;
+        const source = message.location().url;
+        if (source.startsWith(appOrigin) || (!source && !message.text().startsWith("Failed to load resource:"))) {
+          errors.console.push(message.text());
+        }
+      });
+      await use(errors);
+      expect(errors.page, "uncaught page errors").toEqual([]);
+      expect(errors.console, "console JavaScript errors").toEqual([]);
+    },
+    { auto: true }
+  ]
 });
 
 async function cardCount(page) {

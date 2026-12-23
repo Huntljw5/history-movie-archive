@@ -228,8 +228,8 @@ def check_url(
                 classification = _classify_status(status, final, url)
                 if status == 200 and youtube:
                     try:
-                        payload = json.loads(response.read().decode("utf-8"))
-                        if not isinstance(payload, dict) or payload.get("type") != "video" or not all(
+                        payload = json.loads(response.read(1048577).decode("utf-8"))
+                        if not isinstance(payload, dict) or "error" in payload or payload.get("type") != "video" or not all(
                                 isinstance(payload.get(key), str) and payload[key].strip()
                                 for key in ("title", "author_name")):
                             raise ValueError("invalid oEmbed video metadata")

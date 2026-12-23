@@ -341,6 +341,7 @@ def test_redirect_chain_loop_limit_and_final_failure(mocked_urlopen):
 @pytest.mark.parametrize("body", [
     b"not-json", b"{}", b'{"error":"unavailable"}',
     b'{"type":"photo","title":"T","author_name":"A"}',
+    b'{"error":"unavailable","type":"video","title":"T","author_name":"A"}',
     b'{"type":"video","title":"T"}',
     b'{"type":"video","title":"","author_name":"A"}',
 ])
