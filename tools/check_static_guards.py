@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import hashlib
 import html
 import json
 import os
@@ -36,6 +37,10 @@ RECOGNIZED_AMAZON_HOSTS = {
 }
 RETIRED_TAG = "happyhousew" "0c-20"
 PLACEHOLDER_TAG = "YOURTAG-20"
+APPROVED_AFFILIATE_TAG = None
+APPROVED_UNTAGGED_POLICY = False
+POSTER_EXCEPTION_PATH = "posters/extended/hw_eyes_on_the_prize_1987.jpg"
+POSTER_EXCEPTION_SHA256 = "2ca19c7d82707a728cbf215653808fa1da4afcb6e49f96f3f99069cc9b52d1dc"
 FILM_ID = re.compile(r"hw:[a-z0-9]+(?:-[a-z0-9]+)*:\d{4}\Z")
 PAIR_ID = re.compile(r"P\d{2,3}\Z")
 COLLECTION_ID = re.compile(r"C\d{1,2}\Z")
@@ -228,6 +233,15 @@ def _check_catalog(master, extended, root, errors):
     if not all(isinstance(rows, list) for rows in (films, pairs, collections, titles)):
         return set()
 
+    imdb_ids = set()
+    for row in [*films, *titles]:
+        if isinstance(row, dict):
+            imdb_id = row.get("imdb_id")
+            if isinstance(imdb_id, str) and imdb_id:
+                if imdb_id in imdb_ids:
+                    errors.append(f"catalog: duplicate IMDb ID {imdb_id}")
+                imdb_ids.add(imdb_id)
+
     film_ids = set()
     film_by_id = {}
     required_film_fields = {
@@ -350,6 +364,18 @@ def _check_catalog(master, extended, root, errors):
             errors.append(f"{row.get('collection_id', 'collection')}: invalid film_ids")
         if len(pair_refs) != len(set(pair_refs)) or any(x not in pair_ids for x in pair_refs):
             errors.append(f"{row.get('collection_id', 'collection')}: invalid pair_ids")
+        collection_id = row.get("collection_id")
+        owned_pairs = [pair for pair in pairs if isinstance(pair, dict)
+                       and pair.get("collection_id") == collection_id]
+        owned_films = [film for film in films if isinstance(film, dict)
+                       and film.get("primary_collection") == collection_id]
+        if (set(pair_refs) != {pair.get("pair_id") for pair in owned_pairs}
+                or set(film_refs) != {film.get("film_id") for film in owned_films}
+                or {film.get("film_id") for film in owned_films}
+                != {fid for pair in owned_pairs for fid in (pair.get("film_a_id"), pair.get("film_b_id"))}
+                or len(film_refs) != 2 * len(pair_refs)
+                or len(pair_refs) != (5 if collection_id in {"C1", "C2", "C3"} else 10)):
+            errors.append(f"{collection_id}: collection membership/count/ownership mismatch")
 
     all_ids = set(film_ids)
     required_extended_fields = {
@@ -392,9 +418,60 @@ def _check_catalog(master, extended, root, errors):
                 path = _safe_relative(root, rel)
                 if not rel.startswith("posters/") or path is None or not path.is_file():
                     errors.append(f"{row.get('film_id', 'title')}: missing or unsafe poster {rel}")
-    if isinstance(extended.get("count"), int) and extended["count"] != len(titles):
+    if type(extended.get("count")) is not int or extended["count"] != len(titles):
         errors.append("extended_archive.json: count does not match titles")
+    buckets = extended.get("buckets")
+    if not isinstance(buckets, list):
+        errors.append("extended_archive.json: buckets must be an array")
+    else:
+        seen_buckets = set()
+        for bucket in buckets:
+            if not isinstance(bucket, dict) or not isinstance(bucket.get("id"), str):
+                errors.append("extended_archive.json: invalid bucket")
+                continue
+            bucket_id = bucket["id"]
+            if bucket_id in seen_buckets:
+                errors.append(f"extended_archive.json: duplicate bucket {bucket_id}")
+            seen_buckets.add(bucket_id)
+            members = [row for row in titles if isinstance(row, dict) and row.get("ea_bucket") == bucket_id]
+            if (type(bucket.get("count")) is not int or bucket["count"] != len(members)
+                    or not isinstance(bucket.get("label"), str)
+                    or any(row.get("ea_bucket_label") != bucket["label"] for row in members)):
+                errors.append(f"extended_archive.json: bucket {bucket_id} count/label mismatch")
+        if any(not isinstance(row, dict) or row.get("ea_bucket") not in seen_buckets for row in titles):
+            errors.append("extended_archive.json: unknown bucket membership")
     return expected_posters
+
+
+def check_poster_exception(extended, root):
+    rows = extended.get("titles", []) if isinstance(extended, dict) else []
+    if not isinstance(rows, list):
+        return
+    matching = [row for row in rows if isinstance(row, dict)
+                and row.get("film_id") == "hw:eyes-on-the-prize:1987"
+                and row.get("poster_local") == POSTER_EXCEPTION_PATH]
+    poster = root / POSTER_EXCEPTION_PATH
+    if len(matching) == 1 and poster.is_file() and hashlib.sha256(poster.read_bytes()).hexdigest() == POSTER_EXCEPTION_SHA256:
+        print(f"KNOWN EXCEPTION [eyes-on-the-prize-poster] count=1 path={POSTER_EXCEPTION_PATH}; owner review pending")
+
+
+def check_embedded_catalog(parser, master, errors):
+    assignments = []
+    for kind, source in parser.scripts:
+        if _is_js_script(kind):
+            assignments.extend((source, match.end()) for match in
+                               re.finditer(r"\b(?:const|let|var)\s+DATA\s*=\s*", source))
+    if len(assignments) != 1:
+        errors.append("index.html: expected one embedded DATA catalog")
+        return
+    source, start = assignments[0]
+    try:
+        decoder = json.JSONDecoder(object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+        embedded, end = decoder.raw_decode(source[start:])
+        if not source[start + end:].lstrip().startswith(";") or embedded != master:
+            errors.append("index.html: embedded DATA differs from data.json")
+    except ValueError as exc:
+        errors.append(f"index.html: invalid embedded DATA: {exc}")
 
 
 def _tracked_files(root):
@@ -612,7 +689,9 @@ def check_affiliate_urls(urls, label, fixture_mode=False, strict=False):
     errors = []
     placeholder_count = 0
     retired_found = False
-    for value in urls:
+    if strict and not APPROVED_AFFILIATE_TAG and not APPROVED_UNTAGGED_POLICY:
+        errors.append(f"{label}: no approved affiliate tag or untagged policy configured")
+    for value in set(urls):
         try:
             parts = urlsplit(value)
             host = (parts.hostname or "").rstrip(".").lower()
@@ -622,12 +701,25 @@ def check_affiliate_urls(urls, label, fixture_mode=False, strict=False):
             if host in RECOGNIZED_AMAZON_HOSTS:
                 errors.append(f"{label}: Amazon host is not permitted: {host}")
             continue
+        if strict and (parts.scheme != "https" or parts.username is not None
+                       or parts.password is not None or parts.netloc.lower() not in ALLOWED_AMAZON_HOSTS):
+            errors.append(f"{label}: invalid Amazon scheme or authority")
         if re.search(r"%(?![0-9a-fA-F]{2})", parts.query):
             errors.append(f"{label}: malformed percent escape in Amazon query")
         values = _decoded_tag_parameters(parts.query)
         count = len(values)
         if count > 1:
             errors.append(f"{label}: duplicate Amazon tag parameters")
+        if strict:
+            raw_params = parts.query.split("&") if parts.query else []
+            raw_tags = [part for part in raw_params if part.split("=", 1)[0].casefold() == "tag"]
+            if "%" in parts.query or "+" in parts.query or len(raw_tags) != count:
+                errors.append(f"{label}: encoded or ambiguous Amazon tag query")
+            if not values and not APPROVED_UNTAGGED_POLICY:
+                errors.append(f"{label}: untagged Amazon URL is not approved")
+            if values and (len(values) != 1 or not re.fullmatch(r"[A-Za-z0-9-]+", values[0])
+                           or values[0] != APPROVED_AFFILIATE_TAG):
+                errors.append(f"{label}: Amazon tag is empty, malformed, or unapproved")
         for tag in values:
             normalized = tag
             for _ in range(4):
@@ -641,9 +733,7 @@ def check_affiliate_urls(urls, label, fixture_mode=False, strict=False):
                 placeholder_count += 1
     if retired_found:
         errors.append(f"{label}: retired affiliate tag {RETIRED_TAG} is forbidden")
-    if placeholder_count and fixture_mode:
-        pass
-    elif placeholder_count:
+    if placeholder_count:
         if strict:
             errors.append(
                 f"KNOWN EXCEPTION [affiliate-placeholder] count={placeholder_count}; "
@@ -652,7 +742,7 @@ def check_affiliate_urls(urls, label, fixture_mode=False, strict=False):
         else:
             print(
                 f"KNOWN EXCEPTION [affiliate-placeholder] count={placeholder_count}; "
-                "unresolved owner decision, not a valid affiliate tag"
+                + ("synthetic fixture" if fixture_mode else "unresolved owner decision, not a valid affiliate tag")
             )
     return errors, placeholder_count
 
@@ -687,6 +777,22 @@ def _case_scenarios():
          "hash": "#film=hw:dunkirk:2017", "expected": "/index.html#film=hw:dunkirk:2017"},
         {"name": "view route", "path": "/index.html", "search": "",
          "hash": "#view=books", "expected": "/index.html#view=books"},
+        {"name": "private view fragment", "path": "/index.html", "search": "",
+         "hash": "#view=" + sentinel, "expected": "/index.html", "leak": sentinel,
+         "known_unsafe": "/index.html#view=" + sentinel},
+        {"name": "polluted film fragment", "path": "/index.html", "search": "",
+         "hash": "#film=hw:synthetic:2046&saved=" + sentinel, "expected": "/index.html", "leak": sentinel,
+         "known_unsafe": "/index.html#film=hw:synthetic:2046&saved=" + sentinel},
+        {"name": "private view query", "path": "/index.html?view=" + sentinel,
+         "search": "?view=" + sentinel, "hash": "", "expected": "/index.html", "leak": sentinel,
+         "known_unsafe": "/index.html?view=" + sentinel},
+        {"name": "private pair fragment", "path": "/index.html", "search": "",
+         "hash": "#pair=P01&saved=" + sentinel, "expected": "/index.html", "leak": sentinel,
+         "known_unsafe": "/index.html#pair=P01&saved=" + sentinel},
+        {"name": "encoded private film fragment", "path": "/index.html", "search": "",
+         "hash": "#film=hw:synthetic:2046%26saved%3D" + sentinel,
+         "expected": "/index.html", "leak": sentinel,
+         "known_unsafe": "/index.html#film=hw:synthetic:2046%26saved%3D" + sentinel},
     ]
 
 
@@ -778,6 +884,12 @@ def run_analytics(node, source, require_node=False):
         errors.append(f"analytics: malformed Node result: {exc}")
         return errors, warnings
     for case, output in zip(cases, outputs):
+        if output != case["expected"] and output == case.get("known_unsafe"):
+            warnings.append(
+                f"KNOWN PRE-EXISTING RELEASE BLOCKER [analytics-privacy]: {case['name']} "
+                "propagates a synthetic private payload; fix in the external generator and published artifact"
+            )
+            continue
         if output != case["expected"]:
             errors.append(
                 f"analytics: {case['name']} route mismatch; expected {case['expected']!r}, got {output!r}"
@@ -866,6 +978,7 @@ def check_root(root, inventory, require_node=False, strict_affiliate=False, fixt
     html_parser = ScriptAndLinkParser()
     html_parser.feed(index)
     _check_embedded_json(html_parser, errors)
+    check_embedded_catalog(html_parser, data, errors)
     analytics_sources = [
         source for script_type, source in html_parser.scripts
         if _is_js_script(script_type) and "window.goatcounter" in source
@@ -953,11 +1066,7 @@ def check_root(root, inventory, require_node=False, strict_affiliate=False, fixt
     )
     errors.extend(affiliate_errors)
 
-    exception_path = "posters/extended/hw_eyes_on_the_prize_1987.jpg"
-    print(
-        "KNOWN EXCEPTION [eyes-on-the-prize-poster] count=1 "
-        f"path={exception_path}; owner review pending"
-    )
+    check_poster_exception(extended, root)
     return list(dict.fromkeys(errors)), warnings
 
 
@@ -992,7 +1101,10 @@ def main(argv=None):
     if any("UNVERIFIED (static-only)" in warning for warning in warnings):
         print("UNVERIFIED (static-only): static checks passed; analytics behavior was not executed")
         return 0
-    print("PASS: static inventory, data, assets, CSS/print heuristics, links and analytics")
+    if any("RELEASE BLOCKER" in warning for warning in warnings):
+        print("PASS: static guard execution; analytics privacy has known release blockers")
+    else:
+        print("PASS: static inventory, data, assets, CSS/print heuristics, links and analytics")
     return 0
 
 

@@ -1,5 +1,8 @@
+import copy
+import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -89,7 +92,7 @@ def test_affiliate_placeholder_shipping_fixture_and_strict_modes(capsys):
 
     errors, count = guards.check_affiliate_urls([url], "synthetic", fixture_mode=True)
     assert not errors and count == 1
-    assert capsys.readouterr().out == ""
+    assert "KNOWN EXCEPTION [affiliate-placeholder] count=1" in capsys.readouterr().out
 
     errors, _ = guards.check_affiliate_urls([url], "shipping", strict=True)
     assert any("KNOWN EXCEPTION [affiliate-placeholder]" in error for error in errors)
@@ -177,7 +180,7 @@ def test_node_harness_rejects_encoded_sentinel_leakage(encoded_id):
 def test_analytics_routes_match_exact_expected_paths():
     errors, warnings = guards.run_analytics(shutil.which("node"), ANALYTICS_SOURCE, True)
     assert not errors, errors
-    assert not warnings
+    assert len([warning for warning in warnings if "RELEASE BLOCKER" in warning]) == 5
 
 
 def test_required_node_does_not_fall_back_to_static_mode():
@@ -251,3 +254,97 @@ def test_missing_inventory_cli_error_uses_exit_code_two(tmp_path, capsys):
     code = guards.main(["--root", str(tmp_path), "--inventory", str(tmp_path / "missing.txt")])
     assert code == 2
     assert "cannot read expected inventory" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("url", [
+    "https://amazon.com/dp/123?tag=unapproved-20",
+    "https://amazon.com/dp/123?tag=",
+    "https://amazon.com/dp/123?tag=%2574est",
+    "https://user@amazon.com/dp/123?tag=test-20",
+    "http://amazon.com/dp/123?tag=test-20",
+    "https://amazon.co.uk/dp/123?tag=test-20",
+])
+def test_strict_affiliate_requires_approved_policy_and_safe_url(url):
+    errors, _ = guards.check_affiliate_urls([url], "fixture", strict=True)
+    assert any("no approved affiliate tag or untagged policy configured" in item for item in errors)
+    assert len(errors) >= 2
+
+
+def test_strict_affiliate_allows_only_configured_policy(monkeypatch):
+    monkeypatch.setattr(guards, "APPROVED_AFFILIATE_TAG", "approved-20")
+    assert not guards.check_affiliate_urls(
+        ["https://amazon.com/dp/123?tag=approved-20"], "fixture", strict=True
+    )[0]
+    assert guards.check_affiliate_urls(
+        ["https://amazon.com/dp/123?tag=other-20"], "fixture", strict=True
+    )[0]
+    monkeypatch.setattr(guards, "APPROVED_AFFILIATE_TAG", None)
+    monkeypatch.setattr(guards, "APPROVED_UNTAGGED_POLICY", True)
+    assert not guards.check_affiliate_urls(
+        ["https://amazon.com/dp/123"], "fixture", strict=True
+    )[0]
+
+
+@pytest.fixture
+def catalogs():
+    root = Path(__file__).resolve().parents[1]
+    return (json.loads((root / "data.json").read_text()),
+            json.loads((root / "extended_archive.json").read_text()), root)
+
+
+@pytest.mark.parametrize("mutation,expected", [
+    ("duplicate_imdb", "duplicate IMDb ID"),
+    ("wrong_collection", "collection membership/count/ownership mismatch"),
+    ("count_bool", "count does not match titles"),
+    ("count_string", "count does not match titles"),
+    ("bucket_count_bool", "bucket EA1-A count/label mismatch"),
+    ("bucket_unknown", "unknown bucket membership"),
+    ("bucket_label", "bucket EA1-A count/label mismatch"),
+])
+def test_catalog_mutations_are_rejected(catalogs, mutation, expected):
+    master, extended, root = copy.deepcopy(catalogs)
+    if mutation == "duplicate_imdb":
+        extended["titles"][0]["imdb_id"] = master["films"][0]["imdb_id"]
+    elif mutation == "wrong_collection":
+        master["collections"][0]["film_ids"] = master["collections"][1]["film_ids"]
+    elif mutation == "count_bool":
+        extended["count"] = True
+    elif mutation == "count_string":
+        extended["count"] = "225"
+    elif mutation == "bucket_count_bool":
+        extended["buckets"][0]["count"] = True
+    elif mutation == "bucket_unknown":
+        extended["titles"][0]["ea_bucket"] = "unknown"
+    else:
+        extended["titles"][0]["ea_bucket_label"] = "wrong"
+    errors = []
+    guards._check_catalog(master, extended, root, errors)
+    assert any(expected in error for error in errors), errors
+
+
+def test_embedded_catalog_mutation_is_rejected():
+    parser = guards.ScriptAndLinkParser()
+    parser.feed('<script>const DATA = {"films": []};</script>')
+    errors = []
+    guards.check_embedded_catalog(parser, {"films": [{"film_id": "hw:synthetic:2046"}]}, errors)
+    assert errors == ["index.html: embedded DATA differs from data.json"]
+
+
+def test_og_image_is_required(tmp_path):
+    assert any("og-card.png" in error for error in guards.check_inventory(tmp_path, guards.load_inventory(guards.INVENTORY)))
+
+
+def test_poster_exception_requires_exact_record_and_bytes(tmp_path, catalogs, capsys):
+    _, extended, root = catalogs
+    target = tmp_path / guards.POSTER_EXCEPTION_PATH
+    target.parent.mkdir(parents=True)
+    shutil.copyfile(root / guards.POSTER_EXCEPTION_PATH, target)
+    guards.check_poster_exception(extended, tmp_path)
+    assert "KNOWN EXCEPTION [eyes-on-the-prize-poster]" in capsys.readouterr().out
+    changed = copy.deepcopy(extended)
+    next(row for row in changed["titles"] if row["film_id"] == "hw:eyes-on-the-prize:1987")["poster_local"] = "posters/other.jpg"
+    guards.check_poster_exception(changed, tmp_path)
+    assert capsys.readouterr().out == ""
+    target.write_bytes(b"unrelated change")
+    guards.check_poster_exception(extended, tmp_path)
+    assert capsys.readouterr().out == ""

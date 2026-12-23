@@ -4,6 +4,7 @@ CNAME
 data.json
 extended_archive.json
 index.html
+og-card.png
 robots.txt
 sitemap.xml
 assets/watchlist-tools-core.js
