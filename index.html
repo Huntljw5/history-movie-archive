@@ -1102,7 +1102,7 @@ if (DL_ON){
 
 function setHash(h){ history.replaceState(null, "", h); }
 function route(){
-  const h = decodeURIComponent(location.hash || "");
+  let h; try { h = decodeURIComponent(location.hash || ""); } catch { h = location.hash || ""; }
   highlight = "";
   let m;
   if ((m = h.match(/^#film=(.+)$/))){
@@ -1210,5 +1210,10 @@ document.getElementById("dlg").addEventListener("close", () => { if (location.ha
 window.addEventListener("hashchange", route);
 route();
 </script>
+<!-- BEGIN watchlist-tools (WATCHLIST-SYLLABUS-EXPORTER-006) -->
+<link rel="stylesheet" href="assets/watchlist-tools.css">
+<script src="assets/watchlist-tools-core.js" defer></script>
+<script src="assets/watchlist-tools.js" defer></script>
+<!-- END watchlist-tools -->
 </body>
 </html>
