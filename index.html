@@ -287,7 +287,7 @@ html[data-theme="dark"] .dl-card[data-dl="progressive"],html[data-theme="dark"] 
       </div>
     </div>
     <div class="mast-actions">
-      
+      <button class="iconbtn" id="watchlistOpen" aria-haspopup="dialog" aria-controls="watchlistDialog">Watchlist &amp; Reading List (<span id="watchlistCount">0</span>)</button>
       <button class="iconbtn" id="themeBtn" aria-label="Toggle dark mode">Dark mode</button>
     </div>
   </div>
@@ -357,19 +357,32 @@ const F = Object.fromEntries(DATA.films.map(f => [f.film_id, f]));
 const P = Object.fromEntries(DATA.pairs.map(p => [p.pair_id, p]));
 const C = Object.fromEntries(DATA.collections.map(c => [c.collection_id, c]));
 const LENSES = DATA.lenses || {};
+const storageWriteFailures = new Set();
 const LS = {
   get(k, d){ try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
-  set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+  set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); storageWriteFailures.delete(k); return true; } catch { storageWriteFailures.add(k); return false; } }
 };
-const saved = new Set(LS.get("hwmg.saved", []));
-const watched = new Set(LS.get("hwmg.watched", []));
+function readStorageArray(key){
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return {values: [], invalid: false};
+    const value = JSON.parse(raw);
+    return {values: Array.isArray(value) ? value : [], invalid: !Array.isArray(value) || value.some(item => typeof item !== "string")};
+  } catch { return {values: [], invalid: true}; }
+}
+const savedState = readStorageArray("hwmg.saved");
+const savedBookState = readStorageArray("hwmg.savedBooks");
+const watchedState = readStorageArray("hwmg.watched");
+const saved = new Set(savedState.values.filter(id => typeof id === "string"));
+const savedBooks = new Set(savedBookState.values.filter(id => typeof id === "string"));
+const watched = new Set(watchedState.values.filter(id => typeof id === "string"));
 
-function setTheme(t){
+function setTheme(t, persist=true){
   document.documentElement.setAttribute("data-theme", t);
   document.getElementById("themeBtn").textContent = t === "dark" ? "Light mode" : "Dark mode";
-  LS.set("hwmg.theme", t);
+  if (persist) LS.set("hwmg.theme", t);
 }
-setTheme(LS.get("hwmg.theme", "light"));
+setTheme(LS.get("hwmg.theme", "light"), false);
 document.getElementById("themeBtn").onclick = () => setTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
@@ -527,6 +540,7 @@ function bookShelfCard(f){
     (f.book_film_divergence ? '<p class="bdiv">' + esc(f.book_film_divergence) + "</p>" : "") +
     '<div class="cardfoot">' +
       '<button class="btn" data-film="' + esc(f.film_id) + '">Film: ' + esc(f.title) + " (" + esc(f.release_year) + ")</button>" +
+      bookSaveButton(f.film_id) +
       buy +
     "</div>" +
   "</article>";
@@ -653,8 +667,13 @@ function loadExtended(){
       if (!j || !Array.isArray(j.titles)) throw new Error("bad payload");
       EA = j; eaState = "ready";
       if (view === "extended") render();
+      if (window.refreshWatchlistDrawer) window.refreshWatchlistDrawer();
     })
-    .catch(() => { eaState = "error"; if (view === "extended") render(); });
+    .catch(() => {
+      eaState = "error";
+      if (view === "extended") render();
+      if (window.refreshWatchlistDrawer) window.refreshWatchlistDrawer();
+    });
 }
 
 function eaFmtLabel(f){ return EA_FMT_LABEL[f] || f || ""; }
@@ -874,7 +893,13 @@ function bookCard(f){
     '<div class="meta">' + esc(f.book_author) + (f.book_year ? " \u00b7 " + esc(f.book_year) : "") + (f.book_isbn13 ? " \u00b7 ISBN-13 " + esc(f.book_isbn13) : "") + "</div>" +
     (f.book_relation ? '<div class="meta">' + esc(f.book_relation) + "</div>" : "") +
     (f.book_film_divergence ? '<p style="margin:6px 0 0">' + esc(f.book_film_divergence) + "</p>" : "") +
+    bookSaveButton(f.film_id) +
     link + "</div>";
+}
+
+function bookSaveButton(id){
+  return '<button class="btn book-save" data-book-save="' + esc(id) + '" aria-pressed="' + (savedBooks.has(id) ? "true" : "false") + '">' +
+    (savedBooks.has(id) ? "\u2605 Book saved" : "\u2606 Save book") + "</button>";
 }
 
 function discButton(f){
@@ -1205,10 +1230,345 @@ function refresh(id){
   const d = document.getElementById("dlg");
   const open = d.open; render();
   if (open && F[id]) openFilm(id);
+  if (window.refreshWatchlistDrawer) window.refreshWatchlistDrawer();
 }
 document.getElementById("dlg").addEventListener("close", () => { if (location.hash.startsWith("#film=")) setHash("#view=" + view); });
 window.addEventListener("hashchange", route);
 route();
+</script>
+<style>
+  .mast-actions{flex-wrap:wrap}
+  #watchlistDialog{width:min(760px,calc(100% - 24px));max-width:none;max-height:min(86vh,900px);padding:0;border:1px solid var(--line);border-radius:16px;background:var(--panel);color:var(--ink);box-shadow:0 20px 70px #0005}
+  #watchlistDialog::backdrop{background:#0009}
+  .watchlist-head,.watchlist-actions,.watchlist-group-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .watchlist-head{position:sticky;top:0;z-index:1;padding:16px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
+  .watchlist-head h2{margin:0;font:700 22px var(--serif)}
+  .watchlist-body{padding:16px 20px}
+  .watchlist-actions{justify-content:flex-start;flex-wrap:wrap;margin-bottom:12px}
+  .watchlist-status{margin:8px 0;color:var(--muted)}
+  .watchlist-group{margin:16px 0;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  .watchlist-group-head{padding:10px 12px;background:var(--soft)}
+  .watchlist-group-head h3{margin:0;font-size:16px}
+  .watchlist-items{margin:0;padding:0;list-style:none}
+  .watchlist-items li{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:10px 12px;border-top:1px solid var(--line)}
+  .watchlist-item-copy{min-width:0;overflow-wrap:anywhere}
+  .watchlist-item-copy small{display:block;color:var(--muted)}
+  .watchlist-remove{flex:none}
+  .book-save{margin-top:8px}
+  #printWatchlist{display:none}
+  @media(max-width:600px){
+    .mast-actions{align-items:stretch}
+    .mast-actions #watchlistOpen{white-space:normal}
+    #watchlistDialog{width:calc(100% - 16px);max-height:92vh}
+    .watchlist-head,.watchlist-body{padding-left:12px;padding-right:12px}
+    .watchlist-items li{gap:8px}
+    .watchlist-remove{white-space:normal}
+  }
+  @media print{
+    body>*:not(#printWatchlist){display:none!important}
+    #printWatchlist{display:block!important;padding:0;color:#000;background:#fff;font:12pt/1.4 serif}
+    #printWatchlist h1{font-size:20pt}
+    #printWatchlist section{break-inside:avoid;margin:14px 0}
+    #printWatchlist h2{font-size:14pt}
+    #printWatchlist li{margin:4px 0;overflow-wrap:anywhere}
+  }
+</style>
+<dialog id="watchlistDialog" aria-labelledby="watchlistTitle">
+  <div class="watchlist-head">
+    <h2 id="watchlistTitle">Watchlist &amp; Reading List</h2>
+    <button class="btn" type="button" data-watchlist-close>Close</button>
+  </div>
+  <div class="watchlist-body">
+    <p id="watchlistStatus" class="watchlist-status" role="status" aria-live="polite"></p>
+    <div class="watchlist-actions">
+      <button class="btn" type="button" data-watchlist-export="markdown">Copy Markdown</button>
+      <button class="btn" type="button" data-watchlist-download="markdown">Download Markdown</button>
+      <button class="btn" type="button" data-watchlist-download="csv">Download CSV</button>
+      <button class="btn" type="button" data-watchlist-print>Print list</button>
+    </div>
+    <div id="watchlistGroups"></div>
+  </div>
+</dialog>
+<section id="printWatchlist" hidden aria-label="Printable saved list"></section>
+<script>
+(() => {
+  const dialog = document.getElementById("watchlistDialog");
+  const opener = document.getElementById("watchlistOpen");
+  const count = document.getElementById("watchlistCount");
+  const status = document.getElementById("watchlistStatus");
+  const groupsNode = document.getElementById("watchlistGroups");
+  const printNode = document.getElementById("printWatchlist");
+  const savedBookIds = savedBooks;
+  let returnFocus = opener;
+  let storageReadable = true;
+  try { localStorage.getItem("hwmg.saved"); localStorage.getItem("hwmg.savedBooks"); }
+  catch { storageReadable = false; }
+
+  const groupOrder = [
+    ["pairs", "Saved pairs"],
+    ["films", "Saved paired films"],
+    ["archive", "Saved Extended Archive titles"],
+    ["books", "Saved companion books"],
+    ["unavailable", "Unavailable saved items"]
+  ];
+  const compareItems = (a, b) =>
+    a.title.localeCompare(b.title, "en", {sensitivity: "base", numeric: true}) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const entry = (id, title, detail, type) => ({id, title, detail: detail || "", type});
+
+  function collectItems(){
+    const buckets = Object.fromEntries(groupOrder.map(([key]) => [key, []]));
+    const archive = eaState === "ready" ? new Map(EA.titles.map(title => [title.film_id, title])) : null;
+    saved.forEach(id => {
+      if (P[id]) buckets.pairs.push(entry(id, P[id].pair_title, id, "saved"));
+      else if (F[id]) buckets.films.push(entry(id, F[id].title, F[id].release_year + " · " + id, "saved"));
+      else if (archive && archive.has(id)) {
+        const title = archive.get(id);
+        buckets.archive.push(entry(id, title.title, title.release_year + " · " + id, "saved"));
+      } else if (!archive && eaState !== "ready") {
+        buckets.archive.push(entry(id, id, eaState === "error" ? "Archive unavailable · " + id : "Archive loading · " + id, "saved"));
+      } else buckets.unavailable.push(entry(id, "Unavailable item", id, "saved"));
+    });
+    savedBookIds.forEach(id => {
+      const film = F[id] || (archive && archive.get(id));
+      if (film && film.book_title) {
+        buckets.books.push(entry(id, film.book_title, [film.book_author, "Film: " + film.title, film.book_isbn13 ? "ISBN-13 " + film.book_isbn13 : ""].filter(Boolean).join(" · "), "book"));
+      } else if (!archive && eaState !== "ready") {
+        buckets.books.push(entry(id, id, eaState === "error" ? "Book or archive unavailable · " + id : "Book or archive loading · " + id, "book"));
+      } else buckets.unavailable.push(entry(id, "Unavailable companion book", id, "book"));
+    });
+    Object.values(buckets).forEach(items => items.sort(compareItems));
+    return buckets;
+  }
+
+  function currentStatus(){
+    if (!storageReadable || storageWriteFailures.has("hwmg.saved") || storageWriteFailures.has("hwmg.savedBooks"))
+      return "Saving is unavailable in this browser. Changes remain available until this page is closed.";
+    if (savedState.invalid || savedBookState.invalid) return "Some saved-list storage has an invalid format; it has not been changed.";
+    if (eaState === "loading" && (saved.size || savedBookIds.size)) return "Extended Archive entries are still loading; unresolved saved IDs are retained.";
+    if (eaState === "error" && (saved.size || savedBookIds.size)) return "Extended Archive is unavailable; unresolved saved IDs are retained. Retry from the Extended Archive view.";
+    return "";
+  }
+
+  function render(){
+    if (dialog.open && eaState === "idle" &&
+        ([...saved].some(id => !P[id] && !F[id]) || [...savedBookIds].some(id => !F[id]))) loadExtended();
+    const buckets = collectItems();
+    const total = Object.values(buckets).reduce((sum, items) => sum + items.length, 0);
+    count.textContent = String(total);
+    opener.setAttribute("aria-label", "Open Watchlist and Reading List, " + total + (total === 1 ? " saved item" : " saved items"));
+    status.textContent = currentStatus();
+    groupsNode.replaceChildren();
+    groupOrder.forEach(([key, label]) => {
+      const items = buckets[key];
+      const section = document.createElement("section");
+      section.className = "watchlist-group";
+      const header = document.createElement("div");
+      header.className = "watchlist-group-head";
+      const heading = document.createElement("h3");
+      heading.textContent = label;
+      const groupCount = document.createElement("span");
+      groupCount.textContent = String(items.length);
+      header.append(heading, groupCount);
+      section.append(header);
+      if (key === "archive" && eaState !== "ready" && saved.size) {
+        const note = document.createElement("p");
+        note.className = "watchlist-status";
+        note.textContent = eaState === "error" ? "Archive unavailable; saved IDs remain here until the archive can be loaded." : "Archive titles are loading; saved IDs remain here until they can be resolved.";
+        section.append(note);
+      }
+      const list = document.createElement("ul");
+      list.className = "watchlist-items";
+      if (!items.length) {
+        const empty = document.createElement("li");
+        empty.textContent = "None";
+        list.append(empty);
+      }
+      items.forEach(item => {
+        const row = document.createElement("li");
+        const copy = document.createElement("span");
+        copy.className = "watchlist-item-copy";
+        const title = document.createElement("strong");
+        title.textContent = item.title;
+        copy.append(title);
+        if (item.detail) {
+          const detail = document.createElement("small");
+          detail.textContent = item.detail;
+          copy.append(detail);
+        }
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "btn watchlist-remove";
+        remove.dataset.watchlistRemove = item.type;
+        remove.dataset.itemId = item.id;
+        remove.textContent = "Remove";
+        remove.setAttribute("aria-label", "Remove " + item.title);
+        row.append(copy, remove);
+        list.append(row);
+      });
+      section.append(list);
+      groupsNode.append(section);
+    });
+    opener.querySelector("#watchlistCount").textContent = String(total);
+    document.querySelectorAll("[data-book-save]").forEach(button => {
+      const isSaved = savedBookIds.has(button.dataset.bookSave);
+      button.classList.toggle("on", isSaved);
+      button.setAttribute("aria-pressed", String(isSaved));
+      button.textContent = isSaved ? "★ Book saved" : "☆ Save book";
+    });
+    updatePrint(buckets, total);
+  }
+
+  function updatePrint(buckets, total){
+    printNode.replaceChildren();
+    const heading = document.createElement("h1");
+    heading.textContent = "Watchlist & Reading List";
+    const summary = document.createElement("p");
+    summary.textContent = total + (total === 1 ? " saved item" : " saved items");
+    printNode.append(heading, summary);
+    groupOrder.forEach(([key, label]) => {
+      const section = document.createElement("section");
+      const title = document.createElement("h2");
+      title.textContent = label + " (" + buckets[key].length + ")";
+      const list = document.createElement("ul");
+      buckets[key].forEach(item => {
+        const li = document.createElement("li");
+        li.textContent = item.title + (item.detail ? " — " + item.detail : "");
+        list.append(li);
+      });
+      if (!buckets[key].length) {
+        const li = document.createElement("li");
+        li.textContent = "None";
+        list.append(li);
+      }
+      section.append(title, list);
+      printNode.append(section);
+    });
+  }
+
+  function exportRows(){
+    const buckets = collectItems();
+    const rows = [["Group", "Title", "Author or details", "ID"]];
+    groupOrder.forEach(([key, label]) => buckets[key].forEach(item =>
+      rows.push([label, item.title, item.detail, item.id])
+    ));
+    return {buckets, rows};
+  }
+
+  function markdownEscape(value){
+    return String(value).replace(/([\\`*_{}\[\]()#+.!|<>~-])/g, "\\$1").replace(/\r?\n/g, " ");
+  }
+  function markdownText(){
+    const buckets = collectItems();
+    const total = Object.values(buckets).reduce((sum, items) => sum + items.length, 0);
+    const lines = ["# Watchlist & Reading List", "", "Total: " + total, ""];
+    groupOrder.forEach(([key, label]) => {
+      lines.push("## " + label + " (" + buckets[key].length + ")");
+      buckets[key].forEach(item => lines.push("- " + markdownEscape(item.title) + " — " + markdownEscape(item.detail)));
+      if (!buckets[key].length) lines.push("- None");
+      lines.push("");
+    });
+    return lines.join("\n");
+  }
+  function csvField(value){
+    let text = String(value ?? "");
+    if (/^[\s\u0000-\u001f]*[=+\-@]/.test(text)) text = "'" + text;
+    return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+  }
+  function csvText(){
+    return exportRows().rows.map(row => row.map(csvField).join(",")).join("\r\n") + "\r\n";
+  }
+  function download(name, text, type){
+    const blob = new Blob([text], {type});
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = name;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+  function fallbackCopy(text){
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.append(area);
+    area.select();
+    try { document.execCommand("copy"); } catch {}
+    area.remove();
+  }
+  async function copyMarkdown(){
+    const text = markdownText();
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(text);
+      status.textContent = "Markdown copied to the clipboard.";
+    } catch {
+      fallbackCopy(text);
+      status.textContent = "Clipboard access was unavailable; the browser copy fallback was used.";
+    }
+  }
+  function open(){
+    returnFocus = document.activeElement;
+    dialog.showModal();
+    render();
+    dialog.querySelector("[data-watchlist-close]").focus();
+  }
+  function close(){
+    if (dialog.open) dialog.close();
+  }
+  opener.addEventListener("click", open);
+  dialog.addEventListener("close", () => {
+    if (returnFocus && returnFocus.isConnected) returnFocus.focus();
+  });
+  dialog.addEventListener("keydown", event => {
+    if (event.key !== "Tab") return;
+    const focusable = [...dialog.querySelectorAll('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])')]
+      .filter(element => element.getClientRects().length);
+    if (!focusable.length) return;
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+      event.preventDefault(); last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+      event.preventDefault(); first.focus();
+    }
+  });
+  document.addEventListener("click", event => {
+    const target = event.target.closest("[data-book-save],[data-watchlist-close],[data-watchlist-remove],[data-watchlist-download],[data-watchlist-export],[data-watchlist-print]");
+    if (!target) return;
+    if (target.hasAttribute("data-book-save")) {
+      const id = target.dataset.bookSave;
+      savedBookIds.has(id) ? savedBookIds.delete(id) : savedBookIds.add(id);
+      LS.set("hwmg.savedBooks", [...savedBookIds]);
+      render();
+      return;
+    }
+    if (target.hasAttribute("data-watchlist-close")) { close(); return; }
+    if (target.hasAttribute("data-watchlist-remove")) {
+      const id = target.dataset.itemId;
+      if (target.dataset.watchlistRemove === "book") {
+        savedBookIds.delete(id);
+        LS.set("hwmg.savedBooks", [...savedBookIds]);
+      } else {
+        saved.delete(id);
+        LS.set("hwmg.saved", [...saved]);
+      }
+      if (typeof refresh === "function") refresh(id);
+      render();
+      return;
+    }
+    if (target.dataset.watchlistDownload === "markdown") download("watchlist-reading-list.md", markdownText(), "text/markdown;charset=utf-8");
+    if (target.dataset.watchlistDownload === "csv") download("watchlist-reading-list.csv", csvText(), "text/csv;charset=utf-8");
+    if (target.dataset.watchlistExport === "markdown") copyMarkdown();
+    if (target.hasAttribute("data-watchlist-print")) { render(); window.print(); }
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && dialog.open) close();
+  });
+  window.refreshWatchlistDrawer = render;
+  render();
+})();
 </script>
 </body>
 </html>
