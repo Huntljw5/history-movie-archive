@@ -64,6 +64,31 @@ test("hostile and malformed hashes never execute and Escape cancels", async ({ p
   expect(dialogs).toBe(0);
 });
 
+test("archive failure leaves known IDs importable and reports unchecked IDs", async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = window.fetch;
+    window.fetch = (url, options) => String(url).includes("extended_archive.json") ? Promise.reject(new Error("offline")) : original(url, options);
+  });
+  await page.goto("/#saved=P01,hw:troy:2004");
+  const dialog = page.locator("#wlImportDlg");
+  await expect(dialog).toContainText("1 entries could not be checked");
+  await dialog.getByRole("button", { name: "Merge" }).click();
+  expect(await stored(page)).toEqual(["P01"]);
+});
+
+test("copy fallback exposes selectable text when both clipboard methods fail", async ({ page }) => {
+  await seed(page, ["P01"]);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {value: undefined, configurable: true});
+    document.execCommand = () => false;
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Copy Markdown" }).click();
+  const fallback = page.getByRole("textbox", { name: "Text to copy manually" });
+  await expect(fallback).toBeVisible();
+  await expect(fallback).toHaveValue(/Double features/);
+});
+
 test("syllabus, print, exports, and responsive layout", async ({ page, context }, info) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await seed(page, ["P01", "hw:the-300-spartans:1962", "hw:troy:2004"]);

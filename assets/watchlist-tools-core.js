@@ -8,7 +8,7 @@
   const columns = ["saved_id", "saved_kind", "title", "release_year", "format", "pair_id", "pair_title", "paired_with_title", "paired_with_saved", "era", "depicted_period", "historical_event", "accuracy_tier", "what_it_gets_right", "what_it_invents", "disputed_note", "book_title", "book_author", "book_year", "book_relation", "book_isbn13", "book_amazon_url", "site_link"];
   const idPattern = /^(?:hw:[a-z0-9:-]{1,80}|P\d{1,4})$/;
   const trimASCII = s => s.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "");
-  const amazonOk = url => typeof url === "string" && /[?&]tag=YOURTAG-20$/.test(url) && !/happyhousew0c/.test(url);
+  const amazonOk = url => typeof url === "string" && /^https:\/\/www\.amazon\.com\//.test(url) && /\?tag=YOURTAG-20$/.test(url) && !/happyhousew[0]c/.test(url);
 
   function catalog(data, extended) {
     const films = data.films || [], pairs = data.pairs || [], titles = (extended && extended.titles) || [];

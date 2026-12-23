@@ -42,6 +42,7 @@
     count.textContent = "Saved: " + saved.size;
     Object.values(buttons).forEach(b => { b.disabled = saved.size === 0; });
     if (!saved.size) status.textContent = "Save an item to use sharing and export.";
+    else if (status.textContent === "Save an item to use sharing and export.") status.textContent = "";
   }
   document.body.addEventListener("click", e => {
     if (e.target.closest("[data-save]")) updateToolbar();

@@ -67,6 +67,8 @@ def test_years_and_amazon():
     assert run("period", {"year_depicted_start": "", "year_depicted_end": ""}) == "Undated"
     assert run("amazonOk", "https://www.amazon.com/dp/example?tag=YOURTAG-20")
     assert not run("amazonOk", "https://www.amazon.com/dp/example?tag=OTHER-20")
+    assert not run("amazonOk", "https://www.amazon.com/dp/example&tag=YOURTAG-20")
+    assert not run("amazonOk", "javascript:alert(1)?tag=YOURTAG-20")
 
 
 @pytest.mark.parametrize("prefix", list("=+-@\t\r\n＝＋－＠"))
