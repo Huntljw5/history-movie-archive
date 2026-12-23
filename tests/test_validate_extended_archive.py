@@ -98,6 +98,53 @@ def test_poster_validation_and_json_output(extended_data, tmp_path):
     assert json.loads(output.read_text(encoding="utf-8"))["coverage"]["posters"] == 1
 
 
+@pytest.mark.parametrize("alias", ["exact", "symlink", "hardlink", "new", "nested", "tree_symlink"])
+def test_output_cannot_alias_posters(extended_data, tmp_path, alias):
+    _, enriched, _, _, save, _ = extended_data
+    enriched[0].update(poster_url="https://example.test/fake.jpg", poster_source="Wikipedia")
+    save()
+    poster_dir = tmp_path / "posters"
+    poster_dir.mkdir()
+    poster = poster_dir / "ea_fake.jpg"
+    Image.new("RGB", (150, 200)).save(poster)
+    before = poster.read_bytes()
+    output = poster if alias == "exact" else tmp_path / "alias"
+    if alias == "symlink":
+        output.symlink_to(poster)
+    elif alias == "hardlink":
+        output.hardlink_to(poster)
+    elif alias == "new":
+        output = poster_dir / "report.json"
+    elif alias == "nested":
+        output = poster_dir / "nested" / "report.json"
+    elif alias == "tree_symlink":
+        output.symlink_to(poster_dir, target_is_directory=True)
+        output = output / "report.json"
+    result = run(EXTENDED, "--baseline", tmp_path / "base.csv", "--enriched", tmp_path / "enriched.csv",
+                 "--master", tmp_path / "master.csv", "--pinned", tmp_path / "pinned.csv",
+                 "--expected-rows", 1, "--poster-dir", poster_dir, "--output", output)
+    assert result.returncode != 0 and "output aliases poster" in result.stdout
+    assert poster.read_bytes() == before
+
+
+def test_report_outside_poster_tree_is_allowed(extended_data, tmp_path):
+    _, enriched, _, _, save, _ = extended_data
+    enriched[0].update(poster_url="https://example.test/fake.jpg", poster_source="Wikipedia")
+    save()
+    poster_dir = tmp_path / "posters"
+    poster_dir.mkdir()
+    poster = poster_dir / "ea_fake.jpg"
+    Image.new("RGB", (150, 200)).save(poster)
+    before = poster.read_bytes()
+    output = tmp_path / "report.json"
+    result = run(EXTENDED, "--baseline", tmp_path / "base.csv", "--enriched", tmp_path / "enriched.csv",
+                 "--master", tmp_path / "master.csv", "--pinned", tmp_path / "pinned.csv",
+                 "--expected-rows", 1, "--poster-dir", poster_dir, "--output", output)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(output.read_text())["coverage"]["posters"] == 1
+    assert poster.read_bytes() == before
+
+
 @pytest.mark.parametrize("input_name", ["base.csv", "enriched.csv", "master.csv", "pinned.csv"])
 @pytest.mark.parametrize("alias", ["exact", "symlink", "hardlink"])
 def test_output_cannot_alias_input(extended_data, tmp_path, input_name, alias):

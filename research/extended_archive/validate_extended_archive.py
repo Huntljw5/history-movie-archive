@@ -48,6 +48,25 @@ def read_csv(path):
     return header, rows
 
 
+def output_aliases_posters(output, poster_dir):
+    output_path = os.path.abspath(output)
+    poster_path = os.path.abspath(poster_dir)
+    for destination, root in ((output_path, poster_path),
+                              (os.path.realpath(output_path), os.path.realpath(poster_path))):
+        if os.path.commonpath((destination, root)) == root:
+            return True
+    if os.path.exists(output):
+        def raise_walk_error(error):
+            raise error
+
+        for root, _, files in os.walk(poster_path, onerror=raise_walk_error):
+            for name in files:
+                path = os.path.join(root, name)
+                if os.path.exists(path) and os.path.samefile(output, path):
+                    return True
+    return False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", default=BASE)
@@ -62,6 +81,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.output:
+            if args.poster_dir and output_aliases_posters(args.output, args.poster_dir):
+                print("ERROR: output aliases poster directory or poster file")
+                return 1
             for path in (args.baseline, args.enriched, args.master, args.pinned):
                 if (os.path.realpath(args.output) == os.path.realpath(path) or
                         (os.path.exists(args.output) and os.path.exists(path) and
