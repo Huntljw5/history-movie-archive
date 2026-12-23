@@ -99,12 +99,39 @@ test("syllabus, print, exports, and responsive layout", async ({ page, context }
   await expect(dialog).toContainText("Then watch");
   await expect(dialog).toContainText("Extended Archive · standalone");
   await expect(dialog).toContainText("Companion book not yet listed.");
+  // PR #86: opening the syllabus must NOT activate the targeted-print state.
+  await expect(page.locator("body")).not.toHaveClass(/wl-printing/);
+  // Normal whole-page print while the syllabus is open (no syllabus Print click) keeps page content.
   await page.emulateMedia({ media: "print" });
-  await expect(page.locator("#wlTools")).toBeHidden();
-  await expect(dialog.locator(".wl-actions")).toBeHidden();
-  await expect(dialog).toBeVisible();
-  await expect(dialog.locator("a").first()).toHaveCSS("color", "rgb(0, 0, 0)");
+  await expect(page.locator("#wlTools")).toBeVisible();
+  await expect(page.locator("header")).toBeVisible();
   await page.emulateMedia({ media: "screen" });
+  // Targeted print: stub window.print() and record the state at the moment it is called.
+  await page.evaluate(() => {
+    window.print = () => {
+      const shown = sel => document.querySelector(sel).checkVisibility();
+      window.__syllabusPrint = {
+        wlPrinting: document.body.classList.contains("wl-printing"),
+        tools: shown("#wlTools"),
+        header: shown("header"),
+        syllabus: shown("#wlSyllabusDlg"),
+        actions: shown("#wlSyllabusDlg .wl-actions"),
+        linkColor: getComputedStyle(document.querySelector("#wlSyllabusDlg a")).color,
+        printMedia: matchMedia("print").matches
+      };
+      window.dispatchEvent(new Event("beforeprint"));
+      window.dispatchEvent(new Event("afterprint"));
+    };
+  });
+  await page.emulateMedia({ media: "print" });
+  await dialog.getByRole("button", { name: "Print / Save as PDF" }).click();
+  expect(await page.evaluate(() => window.__syllabusPrint)).toEqual({
+    wlPrinting: true, tools: false, header: false, syllabus: true, actions: false,
+    linkColor: "rgb(0, 0, 0)", printMedia: true
+  });
+  await expect(page.locator("body")).not.toHaveClass(/wl-printing/);
+  await page.emulateMedia({ media: "screen" });
+  await expect(page.locator("body")).not.toHaveClass(/wl-printing/);
   await dialog.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "Copy Markdown" }).click();
   await expect(page.locator("#wlTools [aria-live]")).toContainText("Markdown copied");

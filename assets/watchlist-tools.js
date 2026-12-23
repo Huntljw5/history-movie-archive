@@ -90,7 +90,40 @@
     importHash = "";
   }
   importDlg.addEventListener("close", () => { clearSharedHash(); restoreFocus(); });
-  syllabusDlg.addEventListener("close", () => { document.body.classList.remove("wl-printing"); restoreFocus(); });
+  // PR #86 print lifecycle: "wl-printing" is set ONLY while the syllabus Print action runs,
+  // never when the syllabus dialog merely opens, so normal whole-page printing is unaffected.
+  let syllabusPrintActive = false;
+  function endSyllabusPrint() {
+    syllabusPrintActive = false;
+    document.body.classList.remove("wl-printing");
+  }
+  function printSyllabus() {
+    if (!syllabusDlg.open) return;
+    endSyllabusPrint();
+    syllabusPrintActive = true;
+    document.body.classList.add("wl-printing");
+    let returned = false;
+    try {
+      window.print();
+      returned = true;
+    } finally {
+      // Blocking browsers: print() returns after the dialog closes, so clear now.
+      // Browsers that return while the print preview is still open: keep the class
+      // until afterprint / leaving print media / closing the dialog clears it.
+      // Errors: always clear.
+      if (!returned || !syllabusPrintActive) endSyllabusPrint();
+      else setTimeout(() => { if (!window.matchMedia || !window.matchMedia("print").matches) endSyllabusPrint(); }, 0);
+    }
+  }
+  window.addEventListener("afterprint", endSyllabusPrint);
+  if (window.matchMedia) {
+    const printMedia = window.matchMedia("print");
+    const onPrintChange = event => { if (!event.matches) endSyllabusPrint(); };
+    if (printMedia.addEventListener) printMedia.addEventListener("change", onPrintChange);
+    else if (printMedia.addListener) printMedia.addListener(onPrintChange);
+  }
+  syllabusDlg.addEventListener("close", () => { endSyllabusPrint(); restoreFocus(); });
+  syllabusDlg.addEventListener("cancel", endSyllabusPrint);
 
   async function checkHash() {
     const hash = location.hash;
@@ -231,7 +264,7 @@
     syllabusDlg.append(element("p", "The History & War Movie Guide · historymoviearchive.com"), element("p", m.count + " saved items." + reportSkipped(m.skipped, failed)));
     if ([...m.doubles.flatMap(g => g.films), ...m.singles.map(g => g.film), ...m.standalone.map(g => g.film)].some(f => core.amazonOk(f.book_amazon_url))) syllabusDlg.append(element("p", "As an Amazon Associate, this site may earn from qualifying purchases."));
     const actions = element("div", null, "wl-actions");
-    actions.append(button("Print / Save as PDF", () => window.print()), button("Close", () => syllabusDlg.close()));
+    actions.append(button("Print / Save as PDF", printSyllabus), button("Close", () => syllabusDlg.close()));
     syllabusDlg.append(actions);
     if (m.doubles.length) {
       syllabusDlg.append(element("h3", "Double features"));
@@ -252,7 +285,12 @@
       syllabusDlg.append(element("h3", "Extended Archive · standalone"));
       for (const item of m.standalone) syllabusDlg.append(filmEntry(item.film));
     }
-    document.body.classList.add("wl-printing");
-    openDialog(syllabusDlg);
+    endSyllabusPrint();
+    try {
+      openDialog(syllabusDlg);
+    } catch (error) {
+      endSyllabusPrint();
+      throw error;
+    }
   });
 })();

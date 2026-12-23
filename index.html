@@ -268,14 +268,46 @@ html[data-theme="dark"] .dl-card[data-dl="progressive"],html[data-theme="dark"] 
 </style>
 <script>
   window.goatcounter = {
+    // Analytics path privacy (Dot PR #81): report only exact canonical routes.
+    // Allowed: #view=<V>, #pair=<P01..P135>, #film=<hw:slug:yyyy>, or (no hash) ?view=<V>,
+    // where V is one of the six tab views and pair/film IDs exist in the embedded catalog.
+    // Anything else (unknown views, trailing &..., #saved=..., encoded or malformed
+    // payloads, extra query parameters) is reported as the bare pathname.
     path: function(p) {
-      var base = p.split('?')[0];
-      var h = (location.hash || '').trim();
-      if (/^#(pair|film|view)=/.test(h)) return base + h;
-      var view = new URLSearchParams(location.search).get('view');
-      return view ? base + '?view=' + encodeURIComponent(view) : base;
+      var base = String(p || '/').split('?')[0].split('#')[0] || '/';
+      var VIEWS = ['pairs', 'collections', 'films', 'timeline', 'books', 'extended'];
+      function known(list, key, id) {
+        try {
+          if (typeof DATA === 'undefined' || !DATA || !DATA[list]) return false;
+          for (var i = 0; i < DATA[list].length; i++) {
+            if (DATA[list][i] && DATA[list][i][key] === id) return true;
+          }
+        } catch (e) {}
+        return false;
+      }
+      var h = location.hash || '';
+      var m;
+      if (h) {
+        if ((m = /^#view=([a-z]+)$/.exec(h)) && VIEWS.indexOf(m[1]) !== -1) return base + h;
+        if ((m = /^#pair=(P(?:0[1-9]|[1-9][0-9]|1[0-3][0-5]))$/.exec(h)) && known('pairs', 'pair_id', m[1])) return base + h;
+        if ((m = /^#film=(hw:[a-z0-9-]+:[0-9]{4})$/.exec(h)) && known('films', 'film_id', m[1])) return base + h;
+        return base;
+      }
+      var s = location.search || '';
+      if ((m = /^\?view=([a-z]+)$/.exec(s)) && VIEWS.indexOf(m[1]) !== -1) return base + '?view=' + m[1];
+      return base;
     }
   };
+    // GoatCounter also sends location.search verbatim as q=, so drop any query string
+    // that is not exactly ?view=<allowed view> before count.js runs (it is async and
+    // counts on DOMContentLoaded). The hash is preserved for in-app routing.
+    (function() {
+      try {
+        var s = location.search || '';
+        if (s && !/^\?view=(pairs|collections|films|timeline|books|extended)$/.test(s) && window.history && history.replaceState)
+          history.replaceState(history.state, '', location.pathname + (location.hash || ''));
+      } catch (e) {}
+    })();
 </script>
 <script data-goatcounter="https://historymoviearchive.goatcounter.com/count"
         async src="//gc.zgo.at/count.js"></script>
