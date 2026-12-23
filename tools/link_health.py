@@ -5,15 +5,19 @@ from __future__ import annotations
 import argparse
 import csv
 import http.client
+import ipaddress
 import json
+import os
 import socket
+import ssl
 import sys
+import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin, urlsplit
-from urllib.request import urlopen
 
 REPORT_FIELDS = (
     "film_id",
@@ -25,6 +29,13 @@ REPORT_FIELDS = (
     "checked_at",
 )
 YOUTUBE_OEMBED = "https://www.youtube.com/oembed"
+MAX_REDIRECTS = 5
+AMAZON_DOMAINS = {
+    "amazon.com", "amazon.co.uk", "amazon.ca", "amazon.com.au", "amazon.de",
+    "amazon.fr", "amazon.it", "amazon.es", "amazon.co.jp", "amazon.in",
+    "amazon.com.br", "amazon.com.mx", "amazon.nl", "amazon.se", "amazon.pl",
+    "amazon.sg", "amazon.ae", "amazon.sa", "amazon.com.tr", "amazon.eg",
+}
 
 
 def _timestamp(value: str | None = None) -> str:
@@ -40,9 +51,70 @@ def _timestamp(value: str | None = None) -> str:
 
 def _is_amazon_url(url: str) -> bool:
     host = (urlsplit(url).hostname or "").lower().rstrip(".")
-    if host.startswith("www."):
-        host = host[4:]
-    return host == "amzn.to" or host.endswith(".amzn.to") or host.startswith("amazon.") or ".amazon." in host
+    return any(host == domain or host.endswith("." + domain)
+               for domain in AMAZON_DOMAINS | {"amzn.to"})
+
+
+class InvalidURL(ValueError):
+    pass
+
+
+class BlockedDestination(ValueError):
+    pass
+
+
+def _parse_url(url: str) -> Any:
+    try:
+        if any(ord(char) <= 32 or ord(char) == 127 for char in url) or "\\" in url:
+            raise InvalidURL("invalid URL characters")
+        parsed = urlsplit(url)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            raise InvalidURL("HTTP(S) URL required")
+        if parsed.username is not None or parsed.password is not None:
+            raise InvalidURL("userinfo is not allowed")
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        if not 1 <= port <= 65535:
+            raise InvalidURL("invalid port")
+        return parsed
+    except (ValueError, UnicodeError) as error:
+        raise InvalidURL(str(error)) from error
+
+
+def _public_addresses(url: str) -> tuple[Any, list[str]]:
+    parsed = _parse_url(url)
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    addresses = list(dict.fromkeys(item[4][0] for item in
+                                   socket.getaddrinfo(parsed.hostname, port, type=socket.SOCK_STREAM)))
+    if not addresses:
+        raise OSError("no addresses")
+    ips = [ipaddress.ip_address(address) for address in addresses]
+    ips += [ip.ipv4_mapped for ip in ips if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped]
+    if any(not ip.is_global or ip.is_multicast for ip in ips):
+        raise BlockedDestination("destination is not public")
+    return parsed, addresses
+
+
+@contextmanager
+def urlopen(url: str, timeout: float):
+    """Fetch exactly one hop, connecting only to an address checked above."""
+    parsed, addresses = _public_addresses(url)
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    connection = http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
+    try:
+        connection.sock = socket.create_connection((addresses[0], port), timeout)
+        if parsed.scheme.lower() == "https":
+            connection.sock = ssl.create_default_context().wrap_socket(connection.sock, server_hostname=parsed.hostname)
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        connection.request("GET", path, headers={"Host": parsed.netloc, "Connection": "close"})
+        response = connection.getresponse()
+        try:
+            yield response
+        finally:
+            response.close()
+    finally:
+        connection.close()
 
 
 def _is_youtube_url(url: str) -> bool:
@@ -52,16 +124,6 @@ def _is_youtube_url(url: str) -> bool:
 
 def _status(response: Any) -> int | None:
     return getattr(response, "status", None) or getattr(response, "code", None)
-
-
-def _response_url(response: Any, fallback: str) -> str:
-    getter = getattr(response, "geturl", None)
-    final_url = (getter() if getter else None) or getattr(response, "url", None) or fallback
-    status = _status(response)
-    location = _headers(response).get("location")
-    if status is not None and 300 <= status < 400 and final_url == fallback and location:
-        return urljoin(final_url, location)
-    return final_url
 
 
 def _headers(response: Any) -> dict[str, str]:
@@ -80,8 +142,8 @@ def _is_challenge(response: Any) -> bool:
 def _classify_status(status: int | None, final_url: str, requested_url: str) -> str:
     if status == 200:
         return "redirect" if final_url != requested_url else "ok"
-    if status in (301, 302, 303, 307, 308) or (status is not None and 300 <= status < 400):
-        return "redirect"
+    if status is not None and 300 <= status < 400:
+        return "transient_error"
     if status in (404, 410):
         return "broken"
     if status == 429:
@@ -132,33 +194,56 @@ def check_url(
 ) -> dict[str, Any]:
     """Check a web URL, routing YouTube URLs through its oEmbed endpoint."""
     timestamp = _timestamp(checked_at)
-    if _is_amazon_url(url):
-        return _record(film_id, field, url, "skipped_amazon", None, None, timestamp)
-
-    youtube = _is_youtube_url(url)
-    request_url = f"{YOUTUBE_OEMBED}?{urlencode({'url': url, 'format': 'json'})}" if youtube else url
-    open_request = opener or urlopen
     try:
-        with open_request(request_url, timeout=timeout) as response:
-            status = _status(response)
-            final_url = url if youtube else _response_url(response, url)
-            if _is_challenge(response):
-                classification = "access_blocked"
-            else:
-                classification = _classify_status(status, final_url, url)
-                if youtube and classification in ("ok", "redirect"):
+        _parse_url(url)
+        if _is_amazon_url(url):
+            return _record(film_id, field, url, "skipped_amazon", None, None, timestamp)
+        _public_addresses(url)
+        youtube = _is_youtube_url(url)
+        current = f"{YOUTUBE_OEMBED}?{urlencode({'url': url, 'format': 'json'})}" if youtube else url
+        seen = set()
+        for _ in range(MAX_REDIRECTS + 1):
+            _parse_url(current)
+            if _is_amazon_url(current):
+                return _record(film_id, field, url, "skipped_amazon", None, current, timestamp)
+            _public_addresses(current)
+            if current in seen:
+                return _record(film_id, field, url, "transient_error", None, current, timestamp)
+            seen.add(current)
+            try:
+                response = (opener or urlopen)(current, timeout=timeout)
+            except HTTPError as error:
+                response = error
+            with response:
+                status = _status(response)
+                location = _headers(response).get("location")
+                if _is_challenge(response):
+                    return _record(film_id, field, url, "access_blocked", status, current, timestamp)
+                if status in (301, 302, 303, 307, 308) and location:
+                    current = urljoin(current, location)
+                    continue
+                final = url if youtube and current.startswith(YOUTUBE_OEMBED + "?") else current
+                classification = _classify_status(status, final, url)
+                if status == 200 and youtube:
                     try:
                         payload = json.loads(response.read().decode("utf-8"))
-                        if not isinstance(payload, dict):
-                            raise ValueError("oEmbed response must be a JSON object")
+                        if not isinstance(payload, dict) or payload.get("type") != "video" or not all(
+                                isinstance(payload.get(key), str) and payload[key].strip()
+                                for key in ("title", "author_name")):
+                            raise ValueError("invalid oEmbed video metadata")
                     except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
                         classification = "transient_error"
-            return _record(film_id, field, url, classification, status, final_url, timestamp)
-    except HTTPError as error:
-        status = error.code
-        final_url = url if youtube else _response_url(error, url)
-        classification = "access_blocked" if _is_challenge(error) else _classify_status(status, final_url, url)
-        return _record(film_id, field, url, classification, status, final_url, timestamp)
+                elif status == 200 and "text/html" in _headers(response).get("content-type", "").lower():
+                    body = response.read(65536).decode("utf-8", errors="replace").lower()
+                    if ("type=\"password\"" in body or "type='password'" in body or
+                            "just a moment..." in body or "verify you are human" in body):
+                        classification = "access_blocked"
+                return _record(film_id, field, url, classification, status, final, timestamp)
+        return _record(film_id, field, url, "transient_error", None, current, timestamp)
+    except InvalidURL:
+        return _record(film_id, field, url, "invalid_url", None, None, timestamp)
+    except BlockedDestination:
+        return _record(film_id, field, url, "blocked_destination", None, None, timestamp)
     except (URLError, OSError, http.client.HTTPException, ValueError) as error:
         classification = "timeout" if _is_timeout(error) else "transient_error"
         return _record(film_id, field, url, classification, None, None, timestamp)
@@ -174,12 +259,14 @@ def audit_asset(
 ) -> dict[str, Any]:
     """Check that a relative asset path exists under the configured base directory."""
     timestamp = _timestamp(checked_at)
-    base = Path(base_dir).resolve()
-    candidate = (base / path).resolve()
     try:
+        if not path or "\\" in path or "\0" in path or Path(path).is_absolute():
+            raise ValueError("asset path must be relative")
+        base = Path(base_dir).resolve()
+        candidate = (base / path).resolve()
         candidate.relative_to(base)
         present = candidate.is_file()
-    except ValueError:
+    except (ValueError, OSError, RuntimeError):
         present = False
     return _record(
         film_id,
@@ -325,6 +412,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     try:
+        if args.output and (os.path.realpath(args.output) == os.path.realpath(args.csv) or
+                            (os.path.exists(args.output) and os.path.exists(args.csv) and
+                             os.path.samefile(args.output, args.csv))):
+            raise ValueError("output aliases input CSV")
         records = audit_csv(
             args.csv,
             id_column=args.id_column,
@@ -337,8 +428,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         report = render_report(records, args.format)
         if args.output:
-            with Path(args.output).open("w", encoding="utf-8", newline="") as destination:
-                destination.write(report)
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="", delete=False,
+                                                 dir=os.path.dirname(os.path.abspath(args.output))) as destination:
+                    temporary = destination.name
+                    destination.write(report)
+                os.replace(temporary, args.output)
+            finally:
+                if temporary and os.path.exists(temporary):
+                    os.unlink(temporary)
         else:
             sys.stdout.write(report)
     except (OSError, ValueError) as error:

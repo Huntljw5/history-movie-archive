@@ -29,3 +29,8 @@ Use `--format csv` or `--format markdown` for alternate reports. Set
 `--checked-at 2025-01-02T03:04:05Z` to reproduce an exact timestamp in reports. YouTube URLs
 use YouTube's oEmbed JSON endpoint; Amazon URLs are skipped before any request.
 Only the report destination is written; the input CSV is never changed.
+Output aliases of the input are rejected. Only public HTTP(S) destinations are
+contacted, with each redirect checked independently; Amazon store links are
+skipped. A generic `ok` or `redirect` indicates an HTTP response, not that page
+content was verified. Blocked, transient, and malformed responses are not
+evidence that a link is dead.
