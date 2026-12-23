@@ -119,7 +119,11 @@ def main(argv=None):
             errors.append(f"duplicate {key} {value}: film_id {ids}")
     if [r["film_id"] for r in enr] != [r["film_id"] for r in base]:
         errors.append("film_id order/set differs from baseline")
-    fill = {"director", "country", "language", "content_rating", "imdb_rating"}
+    # Columns that may be enriched from blank -> filled. A non-blank baseline value may never be
+    # overwritten or cleared. accuracy_source and the companion-book columns were added 2026-12-23
+    # (Round 1 / Round 4 Extended Archive parity enrichment).
+    fill = {"director", "country", "language", "content_rating", "imdb_rating",
+            "accuracy_source", "book_title", "book_author", "book_year", "book_isbn13"}
     for b, e in zip(base, enr):
         for col in bcols:
             if col not in e:

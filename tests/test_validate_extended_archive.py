@@ -176,3 +176,34 @@ def test_known_extended_schemas(extended_data, tmp_path, extension, valid):
     assert (result.returncode == 0) == valid, result.stdout
     if not valid:
         assert "unexpected columns" in result.stdout
+
+
+@pytest.mark.parametrize("field", ["accuracy_source", "book_title", "book_author", "book_year", "book_isbn13"])
+def test_blank_to_filled_enrichment_is_allowed(extended_data, field):
+    base, enriched, _, _, save, validate = extended_data
+    base[0][field] = ""
+    enriched[0][field] = "https://example.test/source" if field == "accuracy_source" else "Filled value"
+    save()
+    result = validate()
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("field", ["accuracy_source", "book_title", "book_author", "book_year", "book_isbn13"])
+@pytest.mark.parametrize("new_value", ["Changed value", ""])
+def test_nonblank_baseline_enrichment_cannot_be_overwritten(extended_data, field, new_value):
+    base, enriched, _, _, save, validate = extended_data
+    base[0][field] = "Original baseline value"
+    enriched[0][field] = new_value
+    save()
+    result = validate()
+    assert result.returncode != 0
+    assert f"baseline {field} overwritten" in result.stdout
+
+
+def test_non_enrichment_column_change_still_rejected(extended_data):
+    base, enriched, _, _, save, validate = extended_data
+    enriched[0]["why_watch"] = "Changed editorial text"
+    save()
+    result = validate()
+    assert result.returncode != 0
+    assert "column why_watch changed" in result.stdout
