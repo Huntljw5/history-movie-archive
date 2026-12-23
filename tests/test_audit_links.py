@@ -112,6 +112,20 @@ def test_redirect_rechecks_ip_and_amazon_never_fetched():
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("host", ["amazon.com", "www.amazon.com", "smile.amazon.com", "amzn.to", "a.co"])
+def test_amazon_hosts_are_never_fetched(host):
+    def forbidden(*args, **kwargs):
+        pytest.fail("Amazon store URL was fetched")
+
+    assert auditor.check_network(f"https://{host}/dp/x", transport=forbidden, resolver=forbidden)[0] == "skipped"
+    assert auditor.affiliate(f"https://{host}/dp/x?tag=YOURTAG-20", False)[0] == "KNOWN EXCEPTION"
+
+
+@pytest.mark.parametrize("host", ["notamazon.com", "amazon.com.evil.test", "fakeamzn.to"])
+def test_amazon_lookalikes_are_not_trusted(host):
+    assert auditor.affiliate(f"https://{host}/?tag=YOURTAG-20", False)[1] == "malformed"
+
+
 @pytest.mark.parametrize("tag", ["happyhousew0c-20", "HaPpYhOuSeW0C-20", "%68appyhousew0c-20", "YOURTAG-20&tag=happyhousew0c-20"])
 def test_retired_tag(tag):
     assert auditor.affiliate(f"https://www.amazon.com/dp/x?tag={tag}", False)[0] == "FAIL"

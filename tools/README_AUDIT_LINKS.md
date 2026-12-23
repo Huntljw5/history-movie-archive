@@ -22,8 +22,10 @@ label. Reports contain severity counts and individual findings. A
 not a valid tag. `--strict-affiliate` promotes each placeholder to FAIL.
 Unknown, missing, or duplicated tags are drift warnings; the retired
 `happyhousew0c-20` tag is always FAIL, even in a duplicate parameter.
-Amazon URLs are checked offline and never fetched. Recognized Amazon hosts are
-an explicit allowlist; non-Amazon or unrecognized hosts are warnings.
+Amazon URLs are checked offline and never fetched. Recognized Amazon domains,
+their subdomains, and Amazon short-link domains are an explicit allowlist;
+non-Amazon or unrecognized hosts are warnings. Short links are not expanded,
+so only tag parameters directly present in their URLs can be checked.
 
 Network classifications:
 

@@ -28,6 +28,12 @@ AMAZON_HOSTS = {
     "amazon.com.mx", "amazon.com.br", "amazon.nl", "amazon.se", "amazon.pl",
     "amazon.sg", "amazon.ae", "amazon.sa", "amazon.com.tr", "amazon.eg",
 }
+AMAZON_SHORT_HOSTS = {"amzn.to", "amzn.com", "a.co"}
+
+
+def amazon_store_host(host):
+    return any(host == domain or host.endswith("." + domain)
+               for domain in AMAZON_HOSTS | AMAZON_SHORT_HOSTS)
 
 
 def pairs_no_duplicates(pairs):
@@ -128,7 +134,7 @@ def request(url, host, port, addresses):
 def check_network(url, trailer=False, transport=request, resolver=socket.getaddrinfo):
     try:
         _, original_host, _ = parse_url(url)
-        if original_host.removeprefix("www.") in AMAZON_HOSTS:
+        if amazon_store_host(original_host):
             return "skipped", None, None, "Amazon store URLs are never fetched"
         if trailer and original_host not in {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be"}:
             return "malformed", None, None, "trailer is not a YouTube URL"
@@ -182,7 +188,7 @@ def check_network(url, trailer=False, transport=request, resolver=socket.getaddr
 def affiliate(url, strict):
     try:
         parsed, host, _ = parse_url(url)
-        if host.removeprefix("www.") not in AMAZON_HOSTS:
+        if not amazon_store_host(host):
             return "WARNING", "malformed", "affiliate URL is not on a recognized Amazon host"
         tags = [value for key, value in parse_qsl(parsed.query, keep_blank_values=True) if key.lower() == "tag"]
         if any(tag.lower() == "happyhousew0c-20" for tag in tags):
