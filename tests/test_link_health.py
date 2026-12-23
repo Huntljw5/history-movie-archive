@@ -407,3 +407,35 @@ def test_malformed_url_is_classified_per_row(tmp_path, mocked_urlopen):
     responses["https://example.test/good"] = MockResponse(200)
     records = link_health.audit_csv(source, url_columns=["url"], checked_at=CHECKED_AT)
     assert [row["classification"] for row in records] == ["invalid_url", "ok"]
+
+
+def test_transport_pins_checked_address_and_tls_hostname(monkeypatch):
+    calls = []
+    sock = object()
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            calls.append(("connection", host, port, timeout))
+
+        def request(self, method, path, headers):
+            calls.append(("request", method, path, headers))
+
+        def getresponse(self):
+            return self
+
+        def close(self):
+            pass
+
+    class Context:
+        def wrap_socket(self, value, server_hostname):
+            calls.append(("tls", value, server_hostname, self.minimum_version))
+            return value
+
+    monkeypatch.setattr(link_health.http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(socket, "create_connection", lambda address, timeout: calls.append(("socket", address, timeout)) or sock)
+    monkeypatch.setattr(link_health.ssl, "create_default_context", Context)
+    with link_health.urlopen("https://example.test/a?b=c", timeout=5):
+        pass
+    assert ("socket", ("8.8.8.8", 443), 5) in calls
+    assert ("tls", sock, "example.test", link_health.ssl.TLSVersion.TLSv1_2) in calls
+    assert ("request", "GET", "/a?b=c", {"Host": "example.test", "Connection": "close"}) in calls

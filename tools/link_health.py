@@ -103,7 +103,9 @@ def urlopen(url: str, timeout: float):
     try:
         connection.sock = socket.create_connection((addresses[0], port), timeout)
         if parsed.scheme.lower() == "https":
-            connection.sock = ssl.create_default_context().wrap_socket(connection.sock, server_hostname=parsed.hostname)
+            context = ssl.create_default_context()
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            connection.sock = context.wrap_socket(connection.sock, server_hostname=parsed.hostname)
         path = parsed.path or "/"
         if parsed.query:
             path += "?" + parsed.query
