@@ -51,6 +51,14 @@ test("keyboard focus returns to syllabus opener after Escape", async ({ page }) 
   const opener = page.getByRole("button", { name: "Study Syllabus" });
   await opener.focus();
   await expect(opener).toBeFocused();
+  const focusStyle = await opener.evaluate(element => ({
+    visible: element.matches(":focus-visible"),
+    style: getComputedStyle(element).outlineStyle,
+    width: parseFloat(getComputedStyle(element).outlineWidth),
+  }));
+  expect(focusStyle.visible).toBe(true);
+  expect(focusStyle.style).not.toBe("none");
+  expect(focusStyle.width).toBeGreaterThan(0);
   await page.keyboard.press("Enter");
   await expect(page.locator("#wlSyllabusDlg")).toBeVisible();
   await expect(page.locator("#wlSyllabusDlg button").first()).toBeFocused();

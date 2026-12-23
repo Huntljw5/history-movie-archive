@@ -899,7 +899,7 @@ def run_analytics(node, source, require_node=False):
         if output != case["expected"] and output == case.get("known_unsafe"):
             warnings.append(
                 f"KNOWN PRE-EXISTING RELEASE BLOCKER [analytics-privacy]: {case['name']} "
-                "propagates a synthetic private payload; fix in the external generator and published artifact"
+                "returns an unsafe route; fix in the external generator and published artifact"
             )
             continue
         if output != case["expected"]:
