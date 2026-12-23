@@ -19,7 +19,22 @@ from urllib.parse import parse_qsl, quote, unquote, urlsplit
 INVENTORY = Path(__file__).with_name("static_inventory.txt")
 EXPECTED_COUNTS = {"films": 270, "pairs": 135, "collections": 15, "extended titles": 225}
 ALLOWED_AMAZON_HOSTS = {"amazon.com", "www.amazon.com"}
-RETIRED_TAG = "happyhousew0c-20"
+RECOGNIZED_AMAZON_HOSTS = {
+    "amazon.com", "www.amazon.com", "amazon.co.uk", "www.amazon.co.uk",
+    "amazon.ca", "www.amazon.ca", "amazon.de", "www.amazon.de",
+    "amazon.fr", "www.amazon.fr", "amazon.it", "www.amazon.it",
+    "amazon.es", "www.amazon.es", "amazon.co.jp", "www.amazon.co.jp",
+    "amazon.com.au", "www.amazon.com.au", "amazon.in", "www.amazon.in",
+    "amazon.com.br", "www.amazon.com.br", "amazon.com.mx", "www.amazon.com.mx",
+    "amazon.com.cn", "www.amazon.com.cn", "amazon.com.tw", "www.amazon.com.tw",
+    "amazon.nl", "www.amazon.nl", "amazon.se", "www.amazon.se",
+    "amazon.pl", "www.amazon.pl", "amazon.sg", "www.amazon.sg",
+    "amazon.ae", "www.amazon.ae", "amazon.sa", "www.amazon.sa",
+    "amazon.com.tr", "www.amazon.com.tr", "amazon.be", "www.amazon.be",
+    "amazon.ie", "www.amazon.ie", "amazon.eg", "www.amazon.eg",
+    "amazon.co.za", "www.amazon.co.za", "amzn.to",
+}
+RETIRED_TAG = "happyhousew" "0c-20"
 PLACEHOLDER_TAG = "YOURTAG-20"
 FILM_ID = re.compile(r"hw:[a-z0-9]+(?:-[a-z0-9]+)*:\d{4}\Z")
 PAIR_ID = re.compile(r"P\d{2,3}\Z")
@@ -146,6 +161,37 @@ def _isbn13_valid(value):
     return (10 - total % 10) % 10 == int(value[-1])
 
 
+def _isbn10_to_13(value):
+    if not re.fullmatch(r"\d{9}[\dX]", value):
+        return None
+    digits = [int(character) if character != "X" else 10 for character in value]
+    if sum((10 - index) * digit for index, digit in enumerate(digits)) % 11:
+        return None
+    prefix = "978" + value[:9]
+    check = (10 - sum(int(digit) * (1 if index % 2 == 0 else 3)
+                      for index, digit in enumerate(prefix))) % 10
+    return prefix + str(check)
+
+
+def _check_book_isbn_link(row, label, errors):
+    isbn = row.get("book_isbn13", "")
+    url = row.get("book_amazon_url", "")
+    if not isbn or not url or not isinstance(url, str):
+        return
+    try:
+        path = urlsplit(url).path
+    except (TypeError, ValueError):
+        return
+    match = re.search(r"/dp/([A-Za-z0-9]{10,13})(?:/|$)", path, re.I)
+    if not match:
+        errors.append(f"{label}: book_amazon_url has no ISBN/ASIN product path")
+        return
+    product_id = match.group(1).upper()
+    converted = product_id if _isbn13_valid(product_id) else _isbn10_to_13(product_id)
+    if converted != isbn:
+        errors.append(f"{label}: book Amazon product ID does not match book_isbn13")
+
+
 def _valid_url(value):
     try:
         parts = urlsplit(value)
@@ -154,17 +200,6 @@ def _valid_url(value):
                 and "\\" not in value)
     except ValueError:
         return False
-
-
-def _strings(value):
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for child in value.values():
-            yield from _strings(child)
-    elif isinstance(value, list):
-        for child in value:
-            yield from _strings(child)
 
 
 def _check_catalog(master, extended, root, errors):
@@ -195,10 +230,17 @@ def _check_catalog(master, extended, root, errors):
 
     film_ids = set()
     film_by_id = {}
+    required_film_fields = {
+        "film_id", "title", "release_year", "imdb_id", "pair_id", "pair_role",
+        "paired_film_id", "book_isbn13", "book_amazon_url", "poster_local",
+    }
     for row in films:
         if not isinstance(row, dict):
             errors.append("films: expected object rows")
             continue
+        missing = required_film_fields - row.keys()
+        if missing:
+            errors.append(f"films: missing required fields {', '.join(sorted(missing))}")
         film_id = row.get("film_id")
         if not isinstance(film_id, str) or not FILM_ID.fullmatch(film_id):
             errors.append(f"films: invalid canonical film_id {film_id!r}")
@@ -210,21 +252,32 @@ def _check_catalog(master, extended, root, errors):
         for key, value in row.items():
             if key.endswith("_url") and value and (not isinstance(value, str) or not _valid_url(value)):
                 errors.append(f"{film_id or 'film'}: invalid URL syntax in {key}")
+        imdb_id = row.get("imdb_id")
+        if imdb_id and (not isinstance(imdb_id, str)
+                        or not re.fullmatch(r"tt\d{7,10}", imdb_id)):
+            errors.append(f"{film_id or 'film'}: invalid IMDb ID syntax")
         isbn = row.get("book_isbn13", "")
         if isbn and (not isinstance(isbn, str) or not _isbn13_valid(isbn)):
             errors.append(f"{film_id or 'film'}: invalid ISBN-13 syntax")
+        _check_book_isbn_link(row, film_id or "film", errors)
         role = row.get("pair_role")
-        if role not in {"A", "B"}:
+        if not isinstance(role, str) or role not in {"A", "B"}:
             errors.append(f"{film_id or 'film'}: invalid pair_role {role!r}")
         if not isinstance(row.get("poster_local"), str) or not row["poster_local"]:
             errors.append(f"{film_id or 'film'}: missing poster_local")
 
     pair_ids = set()
     pair_by_id = {}
+    required_pair_fields = {
+        "pair_id", "collection_id", "film_a_id", "film_b_id", "pairing_type",
+    }
     for row in pairs:
         if not isinstance(row, dict):
             errors.append("pairs: expected object rows")
             continue
+        missing = required_pair_fields - row.keys()
+        if missing:
+            errors.append(f"pairs: missing required fields {', '.join(sorted(missing))}")
         pair_id = row.get("pair_id")
         if not isinstance(pair_id, str) or not PAIR_ID.fullmatch(pair_id):
             errors.append(f"pairs: invalid pair_id {pair_id!r}")
@@ -234,9 +287,10 @@ def _check_catalog(master, extended, root, errors):
             pair_ids.add(pair_id)
             pair_by_id[pair_id] = row
         film_a, film_b = row.get("film_a_id"), row.get("film_b_id")
-        if film_a not in film_ids or film_b not in film_ids or film_a == film_b:
+        if (not isinstance(film_a, str) or not isinstance(film_b, str)
+                or film_a not in film_ids or film_b not in film_ids or film_a == film_b):
             errors.append(f"{pair_id or 'pair'}: invalid film references")
-        if row.get("pairing_type") not in {
+        if not isinstance(row.get("pairing_type"), str) or row.get("pairing_type") not in {
             "Same Event, Different Perspective", "Same Event, Different Side",
             "Cause and Consequence", "Film and Documentary",
             "Same Era, Contrasting Wars", "Story and Aftermath",
@@ -245,8 +299,10 @@ def _check_catalog(master, extended, root, errors):
             errors.append(f"{pair_id or 'pair'}: invalid pairing_type")
 
     for film_id, row in film_by_id.items():
-        pair = pair_by_id.get(row.get("pair_id"))
-        other = film_by_id.get(row.get("paired_film_id"))
+        pair_ref = row.get("pair_id")
+        other_ref = row.get("paired_film_id")
+        pair = pair_by_id.get(pair_ref) if isinstance(pair_ref, str) else None
+        other = film_by_id.get(other_ref) if isinstance(other_ref, str) else None
         if pair is None or other is None:
             errors.append(f"{film_id}: pair referential integrity failure")
             continue
@@ -260,10 +316,14 @@ def _check_catalog(master, extended, root, errors):
             errors.append(f"{film_id}: pair references or role do not agree")
 
     collection_ids = set()
+    required_collection_fields = {"collection_id", "film_ids", "pair_ids"}
     for row in collections:
         if not isinstance(row, dict):
             errors.append("collections: expected object rows")
             continue
+        missing = required_collection_fields - row.keys()
+        if missing:
+            errors.append(f"collections: missing required fields {', '.join(sorted(missing))}")
         collection_id = row.get("collection_id")
         if not isinstance(collection_id, str) or not COLLECTION_ID.fullmatch(collection_id):
             errors.append(f"collections: invalid collection_id {collection_id!r}")
@@ -272,23 +332,36 @@ def _check_catalog(master, extended, root, errors):
         else:
             collection_ids.add(collection_id)
     for row in pairs:
-        if isinstance(row, dict) and row.get("collection_id") not in collection_ids:
+        if (isinstance(row, dict)
+                and (not isinstance(row.get("collection_id"), str)
+                     or row.get("collection_id") not in collection_ids)):
             errors.append(f"{row.get('pair_id', 'pair')}: unknown collection_id")
     for row in collections:
         if not isinstance(row, dict):
             continue
-        film_refs = [x.strip() for x in row.get("film_ids", "").split(";") if x.strip()]
-        pair_refs = [x.strip() for x in row.get("pair_ids", "").split(";") if x.strip()]
+        raw_film_refs = row.get("film_ids")
+        raw_pair_refs = row.get("pair_ids")
+        if not isinstance(raw_film_refs, str) or not isinstance(raw_pair_refs, str):
+            errors.append(f"{row.get('collection_id', 'collection')}: film_ids and pair_ids must be strings")
+            continue
+        film_refs = [x.strip() for x in raw_film_refs.split(";") if x.strip()]
+        pair_refs = [x.strip() for x in raw_pair_refs.split(";") if x.strip()]
         if len(film_refs) != len(set(film_refs)) or any(x not in film_ids for x in film_refs):
             errors.append(f"{row.get('collection_id', 'collection')}: invalid film_ids")
         if len(pair_refs) != len(set(pair_refs)) or any(x not in pair_ids for x in pair_refs):
             errors.append(f"{row.get('collection_id', 'collection')}: invalid pair_ids")
 
     all_ids = set(film_ids)
+    required_extended_fields = {
+        "film_id", "title", "release_year", "book_isbn13", "book_amazon_url", "poster_local",
+    }
     for row in titles:
         if not isinstance(row, dict):
             errors.append("extended titles: expected object rows")
             continue
+        missing = required_extended_fields - row.keys()
+        if missing:
+            errors.append(f"extended titles: missing required fields {', '.join(sorted(missing))}")
         film_id = row.get("film_id")
         if not isinstance(film_id, str) or not FILM_ID.fullmatch(film_id):
             errors.append(f"extended titles: invalid canonical film_id {film_id!r}")
@@ -299,9 +372,14 @@ def _check_catalog(master, extended, root, errors):
         for key, value in row.items():
             if key.endswith("_url") and value and (not isinstance(value, str) or not _valid_url(value)):
                 errors.append(f"{film_id or 'extended title'}: invalid URL syntax in {key}")
+        imdb_id = row.get("imdb_id")
+        if imdb_id and (not isinstance(imdb_id, str)
+                        or not re.fullmatch(r"tt\d{7,10}", imdb_id)):
+            errors.append(f"{film_id or 'extended title'}: invalid IMDb ID syntax")
         isbn = row.get("book_isbn13", "")
         if isbn and (not isinstance(isbn, str) or not _isbn13_valid(isbn)):
             errors.append(f"{film_id or 'extended title'}: invalid ISBN-13 syntax")
+        _check_book_isbn_link(row, film_id or "extended title", errors)
         if not isinstance(row.get("poster_local"), str) or not row["poster_local"]:
             errors.append(f"{film_id or 'extended title'}: missing poster_local")
 
@@ -329,7 +407,7 @@ def _tracked_files(root):
             return {item.decode("utf-8", "surrogateescape")
                     for item in result.stdout.split(b"\0") if item}
         except (OSError, subprocess.SubprocessError):
-            return set()
+            pass
     return {
         str(path.relative_to(root))
         for path in root.rglob("*")
@@ -357,6 +435,24 @@ def _css_rules(css):
             yield selectors, body
 
 
+def _root_theme(selector):
+    normalized = re.sub(r"\s+", "", selector.lower())
+    roots = {
+        ":root", "html", "html[data-theme]",
+        'html[data-theme="dark"]', "html[data-theme='dark']", "html[data-theme=dark]",
+        ':root[data-theme="dark"]', ":root[data-theme='dark']", ":root[data-theme=dark]",
+        'html[data-theme="light"]', "html[data-theme='light']", "html[data-theme=light]",
+        ':root[data-theme="light"]', ":root[data-theme='light']", ":root[data-theme=light]",
+    }
+    if normalized not in roots:
+        return None
+    if re.search(r"data-theme=(?:[\"']dark[\"']|dark)", normalized):
+        return "dark"
+    if re.search(r"data-theme=(?:[\"']light[\"']|light)", normalized):
+        return "light"
+    return "all"
+
+
 def check_css(css, label="CSS"):
     errors = []
     light_global = set()
@@ -368,15 +464,14 @@ def check_css(css, label="CSS"):
         selectors = [part.strip() for part in selector.split(",")]
         for token in declarations:
             for item in selectors:
-                normalized = item.lower()
-                if ":root" in normalized or re.match(r"^html(?:\b|\[)", normalized):
-                    if 'data-theme="dark"' in normalized or "data-theme='dark'" in normalized:
-                        dark_global.add(token)
-                    elif "data-theme=" not in normalized:
-                        light_global.add(token)
-                        dark_global.add(token)
-                    elif "data-theme=\"light\"" in normalized or "data-theme='light'" in normalized:
-                        light_global.add(token)
+                theme = _root_theme(item)
+                if theme == "dark":
+                    dark_global.add(token)
+                elif theme == "light":
+                    light_global.add(token)
+                elif theme == "all":
+                    light_global.add(token)
+                    dark_global.add(token)
                 else:
                     local_defs.append((token, item))
 
@@ -405,9 +500,12 @@ def check_css(css, label="CSS"):
                 )
                 if local_ok:
                     continue
-                dark_only = 'html[data-theme="dark"]' in normalized or "html[data-theme='dark']" in normalized
-                light_only = ('html[data-theme="light"]' in normalized
-                              or "html[data-theme='light']" in normalized)
+                dark_only = bool(re.search(
+                    r"html\s*\[\s*data-theme\s*=\s*[\"']?dark[\"']?\s*\]", normalized
+                ))
+                light_only = bool(re.search(
+                    r"html\s*\[\s*data-theme\s*=\s*[\"']?light[\"']?\s*\]", normalized
+                ))
                 available = (dark_global if dark_only else light_global if light_only
                              else light_global & dark_global)
                 if token not in available:
@@ -521,6 +619,8 @@ def check_affiliate_urls(urls, label, fixture_mode=False, strict=False):
         except ValueError:
             continue
         if host not in ALLOWED_AMAZON_HOSTS:
+            if host in RECOGNIZED_AMAZON_HOSTS:
+                errors.append(f"{label}: Amazon host is not permitted: {host}")
             continue
         if re.search(r"%(?![0-9a-fA-F]{2})", parts.query):
             errors.append(f"{label}: malformed percent escape in Amazon query")
@@ -621,7 +721,16 @@ process.stdin.on("end", () => {
 
 def _leak_forms(value):
     forms = {value, value.lower(), value[::-1], quote(value, safe="")}
+    forms.add(quote(value, safe="").lower())
+    forms.add(value.replace(":", r"\u003a"))
+    forms.add(value.replace(":", "&#58;"))
     forms.add(base64.urlsafe_b64encode(value.encode()).decode().rstrip("="))
+    forms.add(base64.b64encode(value.encode()).decode().rstrip("="))
+    encoded = value
+    for _ in range(2):
+        encoded = quote(encoded, safe="")
+        forms.add(encoded)
+        forms.add(encoded.lower())
     return {form for form in forms if form}
 
 
@@ -673,7 +782,8 @@ def run_analytics(node, source, require_node=False):
             errors.append(
                 f"analytics: {case['name']} route mismatch; expected {case['expected']!r}, got {output!r}"
             )
-        if "leak" in case and any(form in output for form in _leak_forms(case["leak"])):
+        if "leak" in case and any(form.casefold() in output.casefold()
+                                   for form in _leak_forms(case["leak"])):
             errors.append(f"analytics: {case['name']} route leaks selected ID or transformed sentinel")
     return errors, warnings
 
@@ -689,27 +799,41 @@ def _local_reference(value):
     return None
 
 
-def _scan_urls_and_refs(text, label, is_html, errors, fixture_mode, strict):
-    urls = extract_urls(text, html_document=is_html)
-    affiliate_errors, _ = check_affiliate_urls(urls, label, fixture_mode, strict)
-    errors.extend(affiliate_errors)
-    refs = set()
-    if is_html:
-        parser = ScriptAndLinkParser()
-        parser.feed(text)
-        refs.update(rel for val in parser.links if (rel := _local_reference(val)))
-    for match in re.finditer(r"""url\(\s*['"]?([^)'"]+)""", text, re.I):
-        rel = _local_reference(match.group(1))
-        if rel:
-            refs.add(rel)
-    return refs
+def _generated_export_files(root):
+    extensions = {".css", ".csv", ".html", ".js", ".json", ".txt", ".xml"}
+    output = set()
+    for directory in ("export", "exports", "generated", "dist", "build"):
+        base = root / directory
+        if base.is_dir():
+            output.update(
+                path for path in base.rglob("*")
+                if path.is_file() and path.suffix.lower() in extensions
+                and not path.is_symlink()
+                and not any(part in {".git", "node_modules"} for part in path.parts)
+            )
+    for path in root.iterdir():
+        if (path.is_file() and "export" in path.name.lower()
+                and path.suffix.lower() in extensions and not path.is_symlink()):
+            output.add(path)
+    return sorted(output)
 
 
 def _is_js_script(script_type):
-    normalized = (script_type or "").strip().lower()
+    normalized = (script_type or "").split(";", 1)[0].strip().lower()
     if normalized in DATA_SCRIPT_TYPES:
         return False
     return normalized in JS_TYPES or normalized.endswith(("+javascript", "/javascript"))
+
+
+def _check_embedded_json(parser, errors):
+    for script_type, source in parser.scripts:
+        normalized = script_type.split(";", 1)[0].strip().lower()
+        if normalized not in DATA_SCRIPT_TYPES:
+            continue
+        try:
+            strict_json_loads(source)
+        except (ValueError, json.JSONDecodeError) as exc:
+            errors.append(f"index.html: invalid {normalized} script JSON: {exc}")
 
 
 def check_root(root, inventory, require_node=False, strict_affiliate=False, fixture_mode=False, node=None):
@@ -741,6 +865,7 @@ def check_root(root, inventory, require_node=False, strict_affiliate=False, fixt
 
     html_parser = ScriptAndLinkParser()
     html_parser.feed(index)
+    _check_embedded_json(html_parser, errors)
     analytics_sources = [
         source for script_type, source in html_parser.scripts
         if _is_js_script(script_type) and "window.goatcounter" in source
@@ -785,13 +910,33 @@ def check_root(root, inventory, require_node=False, strict_affiliate=False, fixt
                 texts.append((str(path.relative_to(root)), path.read_text(encoding="utf-8"), False))
             except (OSError, UnicodeError) as exc:
                 errors.append(f"{path}: cannot read asset: {exc}")
+    already_scanned = {root / label for label, _, _ in texts}
+    for path in _generated_export_files(root):
+        if path in already_scanned:
+            continue
+        try:
+            texts.append((
+                str(path.relative_to(root)),
+                path.read_text(encoding="utf-8"),
+                path.suffix.lower() == ".html",
+            ))
+            already_scanned.add(path)
+        except (OSError, UnicodeError) as exc:
+            errors.append(f"{path}: cannot read generated export: {exc}")
 
     published_urls = set()
+    referenced_local_files = set()
     for label, text, is_html in texts:
         decoded = html.unescape(text)
         if RETIRED_TAG.casefold() in decoded.casefold():
             errors.append(f"{label}: retired affiliate tag {RETIRED_TAG} is forbidden")
         published_urls.update(extract_urls(text, html_document=is_html))
+        if is_html:
+            parser = ScriptAndLinkParser()
+            parser.feed(text)
+            referenced_local_files.update(
+                rel for value in parser.links if (rel := _local_reference(value))
+            )
         if label.endswith(".css") or label == "index.html":
             css = text
             if label == "index.html":
@@ -799,7 +944,11 @@ def check_root(root, inventory, require_node=False, strict_affiliate=False, fixt
                 css = "\n".join(css_blocks)
             errors.extend(check_css(css, label))
             errors.extend(check_print_css(css, label))
-    affiliate_errors, placeholder_count = check_affiliate_urls(
+    for rel in sorted(referenced_local_files):
+        candidate = _safe_relative(root, rel)
+        if candidate is None or not candidate.is_file():
+            errors.append(f"inventory: missing referenced local file {rel}")
+    affiliate_errors, _ = check_affiliate_urls(
         published_urls, "published files", fixture_mode, strict_affiliate
     )
     errors.extend(affiliate_errors)
@@ -840,6 +989,9 @@ def main(argv=None):
         for error in errors:
             print(f"FAIL: {error}", file=sys.stderr)
         return 1
+    if any("UNVERIFIED (static-only)" in warning for warning in warnings):
+        print("UNVERIFIED (static-only): static checks passed; analytics behavior was not executed")
+        return 0
     print("PASS: static inventory, data, assets, CSS/print heuristics, links and analytics")
     return 0
 

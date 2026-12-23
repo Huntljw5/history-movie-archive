@@ -1,4 +1,5 @@
 import shutil
+import subprocess
 
 import pytest
 
@@ -30,12 +31,24 @@ def test_nonstandard_or_duplicate_json_is_rejected(invalid):
         guards.strict_json_loads(invalid)
 
 
+def test_embedded_json_blocks_reject_duplicate_keys():
+    parser = guards.ScriptAndLinkParser()
+    parser.feed('<script type="application/ld+json">{"name":1,"name":2}</script>')
+    errors = []
+    guards._check_embedded_json(parser, errors)
+    assert errors and "duplicate JSON key" in errors[0]
+
+
 def test_global_css_tokens_need_both_theme_definitions():
     assert guards.check_css(
         'html[data-theme="light"] { --panel: white; } .dialog { color: var(--panel); }'
     )
     assert guards.check_css(
         'html[data-theme="dark"] { --panel: black; } .dialog { color: var(--panel); }'
+    )
+    assert guards.check_css(
+        'html[data-theme="dark"] .unrelated { --panel: black; } '
+        '.dialog { color: var(--panel); }'
     )
     assert not guards.check_css(
         ':root { --panel: white; } html[data-theme="dark"] { --panel: black; } '
@@ -84,7 +97,7 @@ def test_affiliate_placeholder_shipping_fixture_and_strict_modes(capsys):
 
 def test_retired_tag_is_always_rejected():
     errors, _ = guards.check_affiliate_urls(
-        ["https://amazon.com/dp/123?tag=HappyHouseW0C-20"], "catalog"
+        ["https://amazon.com/dp/123?tag=" + ("HappyHouseW" + "0C-20")], "catalog"
     )
     assert any("retired affiliate tag" in error for error in errors)
 
@@ -106,6 +119,13 @@ def test_host_containing_amazon_is_not_amazon():
     assert not errors and count == 0
 
 
+def test_unapproved_amazon_region_is_rejected():
+    errors, _ = guards.check_affiliate_urls(
+        ["https://www.amazon.co.uk/dp/123?tag=owner-tag"], "catalog"
+    )
+    assert any("Amazon host is not permitted" in error for error in errors)
+
+
 def test_node_harness_failure_and_script_throw():
     errors, _ = guards.run_analytics("/path/that/does/not/exist", ANALYTICS_SOURCE, True)
     assert any("Node harness could not run" in error for error in errors)
@@ -115,12 +135,41 @@ def test_node_harness_failure_and_script_throw():
     assert any("Node harness failed" in error for error in errors)
 
 
+def test_node_harness_timeout_and_malformed_result(monkeypatch):
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], 4)
+
+    monkeypatch.setattr(guards.subprocess, "run", timeout)
+    errors, _ = guards.run_analytics("node", ANALYTICS_SOURCE, True)
+    assert any("Node harness timed out" in error for error in errors)
+
+    def malformed(*args, **kwargs):
+        return subprocess.CompletedProcess(args[0], 0, "not-json", "")
+
+    monkeypatch.setattr(guards.subprocess, "run", malformed)
+    errors, _ = guards.run_analytics("node", ANALYTICS_SOURCE, True)
+    assert any("malformed Node result" in error for error in errors)
+
+
 def test_node_harness_rejects_sentinel_leakage():
     leaking = """
     window.goatcounter = {
       path: function(p) { return p + location.hash; }
     };
     """
+    errors, _ = guards.run_analytics(shutil.which("node"), leaking, True)
+    assert any("leaks selected ID or transformed sentinel" in error for error in errors)
+
+
+@pytest.mark.parametrize("encoded_id", [
+    "hw%3Astale-import%3A2046",
+    "hw%253Astale-import%253A2046",
+])
+def test_node_harness_rejects_encoded_sentinel_leakage(encoded_id):
+    leaking = (
+        "window.goatcounter = {path: function() { return '"
+        + encoded_id + "'; }};"
+    )
     errors, _ = guards.run_analytics(shutil.which("node"), leaking, True)
     assert any("leaks selected ID or transformed sentinel" in error for error in errors)
 
@@ -154,3 +203,51 @@ def test_html_extraction_includes_javascript_but_skips_data_blocks():
     parser.feed(source)
     executable = [script for kind, script in parser.scripts if guards._is_js_script(kind)]
     assert len(executable) == 2
+    assert guards._is_js_script("text/javascript; charset=utf-8")
+
+
+def test_malformed_catalog_schema_reports_errors_without_raising(tmp_path):
+    master = {
+        "project": "", "version": "", "films": [{
+            "film_id": [], "pair_role": [], "book_isbn13": "9780062792143",
+            "book_amazon_url": [],
+        }],
+        "pairs": [{"pair_id": [], "film_a_id": [], "film_b_id": []}],
+        "collections": [{"collection_id": [], "film_ids": [], "pair_ids": {}}],
+        "debates": [], "lenses": [],
+    }
+    extended = {
+        "version": "", "count": 0, "buckets": [],
+        "titles": [{"film_id": [], "book_isbn13": []}],
+    }
+    errors = []
+    guards._check_catalog(master, extended, tmp_path, errors)
+    assert any("invalid canonical film_id" in error for error in errors)
+    assert any("film_ids and pair_ids must be strings" in error for error in errors)
+
+
+def test_isbn10_conversion_is_checksum_arithmetic():
+    assert guards._isbn10_to_13("0062792148") == "9780062792143"
+    assert guards._isbn10_to_13("0062792149") is None
+
+
+def test_generated_export_files_are_included(tmp_path):
+    export = tmp_path / "exports"
+    export.mkdir()
+    path = export / "affiliate-links.json"
+    path.write_text('{"url":"https://amazon.com/?tag=YOURTAG-20"}', encoding="utf-8")
+    assert path in guards._generated_export_files(tmp_path)
+
+
+def test_tracked_debris_patterns_are_rejected_in_fixture_tree(tmp_path):
+    debris = tmp_path / "__pycache__" / "module.pyc"
+    debris.parent.mkdir()
+    debris.write_bytes(b"")
+    errors = guards.check_hygiene(tmp_path)
+    assert any("tracked build debris or editor backup" in error for error in errors)
+
+
+def test_missing_inventory_cli_error_uses_exit_code_two(tmp_path, capsys):
+    code = guards.main(["--root", str(tmp_path), "--inventory", str(tmp_path / "missing.txt")])
+    assert code == 2
+    assert "cannot read expected inventory" in capsys.readouterr().err

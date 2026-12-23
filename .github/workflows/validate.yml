@@ -68,7 +68,7 @@ jobs:
 
               def handle_starttag(self, tag, attrs):
                   if tag.lower() == "script":
-                      self.kind = dict(attrs).get("type", "").strip().lower()
+                      self.kind = dict(attrs).get("type", "").split(";", 1)[0].strip().lower()
                       self.data = []
 
               def handle_data(self, data):
