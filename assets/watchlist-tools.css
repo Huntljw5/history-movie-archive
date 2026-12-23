@@ -1,0 +1,18 @@
+#wlTools { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 1rem 0; }
+#wlTools .wl-status { flex-basis: 100%; margin: 0; }
+#wlTools button:focus-visible, #wlImportDlg button:focus-visible, #wlSyllabusDlg button:focus-visible { outline: 3px solid #d38b18; outline-offset: 3px; }
+#wlImportDlg, #wlSyllabusDlg { max-width: min(52rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); overflow: auto; box-sizing: border-box; padding: 1.25rem; border: 1px solid currentColor; border-radius: .5rem; background: var(--bg, #fff); color: var(--ink, #111); }
+#wlImportDlg::backdrop, #wlSyllabusDlg::backdrop { background: rgba(0, 0, 0, .65); }
+#wlImportDlg button, .wl-actions button { margin: .25rem .5rem .25rem 0; }
+#wlSyllabusDlg a { overflow-wrap: anywhere; }
+.wl-entry { border-top: 1px solid currentColor; padding: .5rem 0; }
+.wl-entry h4 { margin: .5rem 0; }
+.wl-copy-fallback { position: fixed; left: -9999px; }
+.wl-manual-copy { flex-basis: 100%; width: 100%; min-height: 8rem; }
+@media print {
+  body.wl-printing > *:not(#wlSyllabusDlg) { display: none !important; }
+  body.wl-printing #wlSyllabusDlg { display: block; position: static; max-width: none; max-height: none; overflow: visible; border: 0; margin: 0; padding: 0; background: white; color: black; font-family: Georgia, serif; }
+  body.wl-printing #wlSyllabusDlg::backdrop, body.wl-printing .wl-actions { display: none; }
+  body.wl-printing #wlSyllabusDlg a { color: black; }
+  body.wl-printing .wl-entry { break-inside: avoid; }
+}

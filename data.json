@@ -901,7 +901,7 @@
    "film_b_id": "hw:american-revolution:2025",
    "shared_event_or_theme": "The 1777 Saratoga campaign and the French alliance that followed",
    "pairing_type": "Same Event, Different Perspective",
-   "pairing_question": "Who made Saratoga decisive for American independence, Benedict Arnold on the battlefield or Benjamin Franklin in Paris?",
+   "pairing_question": "How did battlefield success and diplomacy, including Gates, Arnold, Franklin and French decisions, combine to make Saratoga decisive?",
    "why_they_pair": "Liberty! follows Franklin’s pursuit of French support. Burns, Botstein and Schmidt put Arnold and Horatio Gates at the center of the battlefield victory that gave Franklin his opening.",
    "combined_runtime_min": "1059",
    "notes": "Allow several evenings (17 hr 39 min). Compare the fourth episode of each series, then follow the fighting into Haudenosaunee country in episode five of the 2025 series."
@@ -5689,7 +5689,7 @@
    "accuracy_tier": "Loosely Inspired",
    "what_it_gets_right": "Anna leaves flowers on an empty grave in Germany. Many German families could neither bring home a soldier buried in France nor visit his grave in the first years after the war.",
    "what_it_invents": "Anna and the French veteran are fictional. Drawing on a play by Maurice Rostand and an earlier film by Ernst Lubitsch, Ozon shifts the mystery to the dead man’s fiancée.",
-   "accuracy_source": "https://www.filmportal.de/en/movie/frantz_; https://encyclopedia.1914-1918-online.net/article/bereavement-and-mourning-germany/?format=pdf#page=6",
+   "accuracy_source": "https://www.filmportal.de/en/movie/frantz_; https://web.archive.org/web/20260629155138id_/https://encyclopedia.1914-1918-online.net/article/bereavement-and-mourning-germany/?format=pdf#page=5",
    "disputed_note": "",
    "pair_id": "P34",
    "pair_role": "B",
@@ -5714,10 +5714,10 @@
    "streaming_checked_date": "",
    "verification_status": "Verified",
    "source_models": "ChatGPT",
-   "notes": "Dates cover the 1919 story, excluding flashbacks. Winter’s study first appeared in 1995. The ISBN identifies the 2014 Cambridge paperback.",
+   "notes": "Dates cover the 1919 story, excluding flashbacks. Winter’s study first appeared in 1995. The ISBN identifies the 2014 Cambridge paperback. Accuracy source label: Silke Fehlemann, 'Bereavement and Mourning (Germany)', 1914-1918-online (DOI 10.15463/ie1418.10177), archived copy, 29 Jun 2026 (Wayback Machine); relevant passage on PDF page 5. Dot PR #56 approved with edits.",
    "sources": [
     "https://www.filmportal.de/en/movie/frantz_",
-    "https://encyclopedia.1914-1918-online.net/article/bereavement-and-mourning-germany/?format=pdf#page=6"
+    "https://web.archive.org/web/20260629155138id_/https://encyclopedia.1914-1918-online.net/article/bereavement-and-mourning-germany/?format=pdf#page=5"
    ],
    "poster_local": "posters/hw_frantz_2016.jpg"
   },
@@ -7513,7 +7513,7 @@
    "accuracy_tier": "Dramatized",
    "what_it_gets_right": "Marine veteran Ron Kovic was paralyzed in combat in 1968 during his second tour. He joined other veterans protesting the war at the 1972 Republican convention in Miami Beach.",
    "what_it_invents": "Police pulled Kovic from his wheelchair in Los Angeles. The film moves that incident to Miami Beach. Stone later apologized for portraying police violence at a peaceful Syracuse University protest.",
-   "accuracy_source": "https://catalog.afi.com/Film/57927-BORN-ONTHEFOURTHOFJULY; https://www.latimes.com/archives/la-xpm-1989-01-22-ca-1239-story.html; https://www.latimes.com/archives/la-xpm-1990-03-27-ca-405-story.html; https://www.akashicbooks.com/ron-kovics-introduction-to-born-on-the-fourth-of-july/",
+   "accuracy_source": "https://catalog.afi.com/Film/57927-BORN-ON-THE-FOURTH-OF-JULY; https://www.latimes.com/archives/la-xpm-1989-01-22-ca-1239-story.html; https://www.latimes.com/archives/la-xpm-1990-03-27-ca-405-story.html; https://www.akashicbooks.com/ron-kovics-introduction-to-born-on-the-fourth-of-july/",
    "disputed_note": "How representative was Kovic? Marine veteran James Webb defended Kovic’s right to protest but questioned how typical his activism was among returning veterans.",
    "pair_id": "P50",
    "pair_role": "B",
@@ -7540,7 +7540,7 @@
    "source_models": "ChatGPT",
    "notes": "Kovic co-wrote the screenplay with Oliver Stone.",
    "sources": [
-    "https://catalog.afi.com/Film/57927-BORN-ONTHEFOURTHOFJULY",
+    "https://catalog.afi.com/Film/57927-BORN-ON-THE-FOURTH-OF-JULY",
     "https://www.latimes.com/archives/la-xpm-1989-01-22-ca-1239-story.html",
     "https://www.latimes.com/archives/la-xpm-1990-03-27-ca-405-story.html",
     "https://www.akashicbooks.com/ron-kovics-introduction-to-born-on-the-fourth-of-july/"
@@ -7744,7 +7744,7 @@
    "accuracy_tier": "Loosely Inspired",
    "what_it_gets_right": "During Operation Magistral, 39 Soviet paratroopers defended a height overlooking the road to Khost. Afghan fighters repeatedly attacked the position.",
    "what_it_invents": "The film leaves one survivor. In the battle of January 7–8, 1988, six defenders died. Artillery and reinforcements helped the company hold the hill.",
-   "accuracy_source": "https://www.glscott.org/uploads/2/1/3/3/21330938/battle-for-the-hill.pdf#page=1; https://www.theguardian.com/world/2007/feb/02/russia; https://studio.art-pictures.ru/en/proekty/the-9th-company.html",
+   "accuracy_source": "https://www.glscott.org/uploads/2/1/3/3/21330938/battle-for-the-hill.pdf#page=1; https://www.theguardian.com/world/2007/feb/02/russia; https://web.archive.org/web/20251206062928/https://studio.art-pictures.ru/en/proekty/the-9th-company.html",
    "disputed_note": "Veteran Alexander Lyakhovsky praised the portrayal of courage but challenged the staging of the fighting. Military historian Lester Grau reconstructs a successful defense in snow, far from the film’s summer battle.",
    "pair_id": "P52",
    "pair_role": "B",
@@ -7769,11 +7769,11 @@
    "streaming_checked_date": "",
    "verification_status": "Verified",
    "source_models": "ChatGPT",
-   "notes": "Art Pictures runtime. The opening titles place the recruits in 1988. The film moves the hill battle to the 1989 withdrawal. The real defense took place in January 1988.",
+   "notes": "Art Pictures runtime. The opening titles place the recruits in 1988. The film moves the hill battle to the 1989 withdrawal. The real defense took place in January 1988. Studio link label: archived studio synopsis/runtime source (Art Pictures film page, archived copy, 6 Dec 2025, Wayback Machine); documents the film's synopsis and 139-minute runtime, not the history of the battle. Historical claims rest on the Grau PDF and the Guardian article. Dot PR #56 approved option (a) with edits.",
    "sources": [
     "https://www.glscott.org/uploads/2/1/3/3/21330938/battle-for-the-hill.pdf#page=1",
     "https://www.theguardian.com/world/2007/feb/02/russia",
-    "https://studio.art-pictures.ru/en/proekty/the-9th-company.html"
+    "https://web.archive.org/web/20251206062928/https://studio.art-pictures.ru/en/proekty/the-9th-company.html"
    ],
    "poster_local": "posters/hw_9th_company_2005.jpg"
   },
@@ -17267,7 +17267,7 @@
    "debate_question": "Can Gone with the Wind be celebrated as a landmark of filmmaking while its picture of slavery, the Confederacy and Reconstruction is judged against the historical record?",
    "lenses": {
     "historical": {
-     "label": "Purely Historical",
+     "label": "Historical Evidence",
      "summary": "Confederate forces under Hood evacuated Atlanta on September 1, 1864, and blew up their ammunition train at midnight on September 2; the AJC's Battle of Atlanta history notes that the explosions were dramatized in Gone with the Wind. Scarlett O'Hara and Tara are fictional, drawn from Margaret Mitchell's 1936 novel, and the film's portrait of devoted enslaved servants and its view of Reconstruction depart from the documentary record.",
      "historians": [
       "Atlanta History Center (Telling Stories: Gone With the Wind and American Memory exhibition)",
@@ -17285,7 +17285,7 @@
      "source_url": "https://www.washingtonexaminer.com/opinion/beltway-confidential/2729460/why-we-still-need-to-watch-gone-with-the-wind/"
     },
     "moderate": {
-     "label": "Moderate / Synthesis",
+     "label": "Comparative / Synthesis",
      "summary": "Film scholar Matthew Bernstein points to the film's technical achievement, its casting and its portrait of loss and suffering, which he says inspired women through the Depression and World War II. He adds that this appeal is woven into the racial politics typical of the 1930s plantation genre, while noting the film is less offensive in that respect than Mitchell's novel.",
      "historians": [
       "Matthew Bernstein (Emory University, film and media studies)",
@@ -17294,7 +17294,7 @@
      "source_url": "https://news.emory.edu/stories/2014/11/bernstein-recounts-segregated-atlanta-premiere-gone-wind"
     },
     "progressive": {
-     "label": "Progressive / Revisionist",
+     "label": "Social & Revisionist",
      "summary": "The Atlanta History Center traces how Gone with the Wind reflected and advanced common myths about the causes and consequences of the Civil War and Reconstruction, drawing on Lost Cause memoirs and the Dunning School's account of Reconstruction. Filmmaker John Ridley argued in 2020 that the film romanticizes the antebellum South and the Confederacy, while saying he does not believe in censorship and would pair it with other perspectives.",
      "historians": [
       "Atlanta History Center (The Dunning School: The Biased Study of Reconstruction that Shaped 'Gone With the Wind')",
@@ -17311,7 +17311,7 @@
    "debate_question": "Does Zero Dark Thirty fairly dramatize how the CIA found Osama bin Laden, or does it leave viewers believing that coercive interrogation produced the key lead?",
    "lenses": {
     "historical": {
-     "label": "Purely Historical",
+     "label": "Historical Evidence",
      "summary": "Tracking the courier known as Abu Ahmed al-Kuwaiti led investigators to the Abbottabad compound raided on May 2, 2011 (local time). How much detainee reporting contributed to identifying that courier is disputed: the Senate Intelligence Committee majority study credits leads unrelated to coercive interrogation, including Hassan Ghul's pre-coercion account, while the committee minority argued detainee information served as the 'tip-off'.",
      "historians": [
       "Senate Select Committee on Intelligence, majority study (2014)",
@@ -17330,7 +17330,7 @@
      "source_url": "https://www.latimes.com/entertainment/movies/la-xpm-2013-jan-15-la-et-mn-0116-bigelow-zero-dark-thirty-20130116-story.html"
     },
     "moderate": {
-     "label": "Moderate / Synthesis",
+     "label": "Comparative / Synthesis",
      "summary": "Acting CIA Director Michael Morell told agency employees in December 2012 that the film is a dramatization that concentrates the work of hundreds of officers in a few individuals and creates the false impression that enhanced interrogation was the key to finding bin Laden. He added that some intelligence came from detainees subjected to enhanced techniques and that whether those techniques were the only timely way to obtain it is a debate that cannot be definitively resolved.",
      "historians": [
       "Michael Morell (Acting CIA Director, statement to employees, December 21, 2012)",
@@ -17339,7 +17339,7 @@
      "source_url": "https://cja.org/cja/downloads/Message%20from%20the%20Acting%20Director.pdf"
     },
     "progressive": {
-     "label": "Progressive / Revisionist",
+     "label": "Social & Revisionist",
      "summary": "In December 2012 Senators Dianne Feinstein, Carl Levin and John McCain wrote to Sony that the film's suggestion that torture yielded the critical lead on the courier was 'grossly inaccurate and misleading', citing the committee's review of CIA records. Peter Bergen wrote that the film captures much that is true about the hunt but distorts it by implying coercive techniques were essential, and noted the FBI's opposition to those techniques.",
      "historians": [
       "Peter Bergen (Manhunt)",
@@ -17355,7 +17355,7 @@
    "debate_question": "Is American Sniper a tribute to one soldier's service and its cost, or a simplified picture of the Iraq War that leaves out the decisions behind it?",
    "lenses": {
     "historical": {
-     "label": "Purely Historical",
+     "label": "Historical Evidence",
      "summary": "Chris Kyle served four combat tours in Iraq, including Fallujah in 2004 and Ramadi in 2006, and left the Navy in 2009. The film builds a running duel with the sniper Mustafa and ends it with a long shot, but in Kyle's memoir Mustafa appears only in passing, and Kyle describes the target of his longest shot as a man about to fire a rocket-propelled grenade.",
      "historians": [
       "U.S. Department of Veterans Affairs (VA News, 'Chris Kyle: American Sniper')",
@@ -17373,7 +17373,7 @@
      "source_url": "https://www.csmonitor.com/USA/USA-Update/2015/0124/American-Sniper-What-do-veterans-say-about-the-movie"
     },
     "moderate": {
-     "label": "Moderate / Synthesis",
+     "label": "Comparative / Synthesis",
      "summary": "Los Angeles Times writer Steven Zeitchik argued that both sides of the 2015 debate assumed the film makes a simple case for the Iraq War, yet it contains moral counterpoints, such as a fallen soldier's letter doubting the war. He concluded that the film is neither propaganda nor a film of 'scintillating clarity' but a war picture defined by ambiguity.",
      "historians": [
       "Steven Zeitchik (Los Angeles Times, 2015)"
@@ -17381,7 +17381,7 @@
      "source_url": "https://www.latimes.com/entertainment/movies/moviesnow/la-et-mn-american-sniper-clint-eastwood-michael-moore-sarah-palin-20150121-story.html"
     },
     "progressive": {
-     "label": "Progressive / Revisionist",
+     "label": "Social & Revisionist",
      "summary": "Rolling Stone's Matt Taibbi questioned the accuracy of the film's simplified depiction of the Iraq War and argued that debate turned into a referendum on one soldier rather than on the officials who sent troops there. Afghanistan veteran Adrian Bonenberger wrote that everyone should see the film but 'you shouldn't necessarily believe it'.",
      "historians": [
       "Matt Taibbi (Rolling Stone, quoted in The Christian Science Monitor, 2015)",
@@ -17397,7 +17397,7 @@
    "debate_question": "Does Platoon capture the Vietnam War as infantrymen lived it, or does its story of a platoon split between two sergeants turn one soldier's experience into a moral allegory?",
    "lenses": {
     "historical": {
-     "label": "Purely Historical",
+     "label": "Historical Evidence",
      "summary": "Oliver Stone served as an infantryman in Vietnam in 1967-68 and told TIME that most of the film's starkest events came from his own memories, including his first night ambush. He said the final battle was based on a New Year's Day engagement less than a mile from the Cambodian border; Chris Taylor is his fictional stand-in, and the rivalry between Barnes and Elias is an invented plot.",
      "historians": [
       "Oliver Stone (interviewed by Richard Corliss, TIME, January 1987)",
@@ -17415,7 +17415,7 @@
      "source_url": "https://www.latimes.com/archives/la-xpm-1987-02-08-ca-1011-story.html"
     },
     "moderate": {
-     "label": "Moderate / Synthesis",
+     "label": "Comparative / Synthesis",
      "summary": "TIME critic Richard Corliss called Platoon the most impressive movie about the fighting in Vietnam, a 'document written in blood', while describing Stone as a muckraker whose films burst with indignation. The battle scenes, drawn from Stone's own service, are widely credited with a ground-level realism, while the Barnes-Elias struggle gives the story the shape of a moral fable.",
      "historians": [
       "Richard Corliss (TIME film critic, 1987)"
@@ -17423,13 +17423,13 @@
      "source_url": "https://content.time.com/time/subscriber/article/0,33009,1582813-1,00.html"
     },
     "progressive": {
-     "label": "Progressive / Revisionist",
-     "summary": "Critics focused on who the film leaves out. Journalist Wallace Terry, who spent two years covering the war in Vietnam, called its depiction of Black troops 'a slap in the face', and Black veteran Bennie J. Swans warned that millions would accept it as an accurate picture of Black soldiers in the war.",
+     "label": "Social & Revisionist",
+     "summary": "Critics focused on who the film leaves out. Wallace Terry, who spent two years covering the war in Vietnam and wrote Bloods, told People in 1987 that Platoon shows Black soldiers as lazy or lacking leadership ability, which he said was contrary to the war he covered: 'a slap in the face.' He added that Black soldiers are nowhere shown in heroic or leadership roles.",
      "historians": [
-      "Wallace Terry (Vietnam War correspondent, author of Bloods)",
-      "Bennie J. Swans (African-American Vietnam veteran)"
+      "Wallace Terry (interviewed by Maria Wilhelm, People, April 20, 1987)",
+      "Wallace Terry (Bloods: An Oral History of the Vietnam War by Black Veterans)"
      ],
-     "source_url": "https://en.wikipedia.org/wiki/Platoon_(film)"
+     "source_url": "https://web.archive.org/web/20251105014350/https://people.com/archive/an-angry-vietnam-war-correspondent-charges-that-black-combat-soldiers-are-platoons-m-i-a-s-vol-27-no-16/"
     }
    }
   },
@@ -17439,7 +17439,7 @@
    "debate_question": "Does We Were Soldiers honor the men who fought at LZ X-Ray, or does its invented final charge and its omission of LZ Albany change what the battle meant?",
    "lenses": {
     "historical": {
-     "label": "Purely Historical",
+     "label": "Historical Evidence",
      "summary": "In November 1965 Lt. Col. Harold Moore's 1st Battalion, 7th Cavalry held the landing zone at LZ X-Ray against repeated North Vietnamese assaults at close quarters. Moore and Galloway's book makes no claim of a final bayonet charge, and on November 17, 1965, North Vietnamese forces ambushed a separate column near LZ Albany, killing more than 150 Americans, an action the film omits.",
      "historians": [
       "Harold G. Moore and Joseph L. Galloway (We Were Soldiers Once... and Young)",
@@ -17457,7 +17457,7 @@
      "source_url": "https://archive.seattletimes.com/archive/20020303/crandall03/he-was-a-soldier-and-we-were-soldiers-tells-his-story"
     },
     "moderate": {
-     "label": "Moderate / Synthesis",
+     "label": "Comparative / Synthesis",
      "summary": "Historian Maurice Isserman wrote that for much of the film the action adheres closely to actual events, including the close-quarters defense of a landing zone about the size of a football field. Crandall likewise found the combat convincing but considered the invented climax understandable as part of fitting a long battle into a feature film; readers can compare both with Moore and Galloway's book, which continues to LZ Albany.",
      "historians": [
       "Maurice Isserman (Hamilton College)",
@@ -17466,7 +17466,7 @@
      "source_url": "https://archive.seattletimes.com/archive/20020303/crandall03/he-was-a-soldier-and-we-were-soldiers-tells-his-story"
     },
     "progressive": {
-     "label": "Progressive / Revisionist",
+     "label": "Social & Revisionist",
      "summary": "Isserman argued that the invented bayonet charge turns a defensive battle into a triumph and that the film leaves out the next day's ambush near LZ Albany, which killed 155 more Americans. In his view, omitting the enemy's ability to absorb heavy losses and return to the attack leaves out what mattered most for understanding how the war turned out.",
      "historians": [
       "Maurice Isserman (Hamilton College, History News Network, 2002)"
@@ -17481,7 +17481,7 @@
    "debate_question": "Is Gallipoli a faithful tribute to the Australians who died at the Nek, or does it leave viewers with a misleading impression of who ordered the charges to continue?",
    "lenses": {
     "historical": {
-     "label": "Purely Historical",
+     "label": "Historical Evidence",
      "summary": "At the Nek on August 7, 1915, the bombardment ended seven minutes early, and Ottoman defenders had returned to their positions before the first line of the 8th Light Horse went over. When cancellation was proposed after the first waves, Lieutenant Colonel Jack Antill, an Australian who had effective command of the 3rd Light Horse Brigade, rejected it, and a third line from the 10th Light Horse was sent forward.",
      "historians": [
       "Peter Burness (Australian War Memorial, The Nek: A Gallipoli Tragedy)"
@@ -17498,7 +17498,7 @@
      "source_url": "https://research.avondale.edu.au/server/api/core/bitstreams/960e54ef-c74b-45a9-a0c9-5292544e778f/content"
     },
     "moderate": {
-     "label": "Moderate / Synthesis",
+     "label": "Comparative / Synthesis",
      "summary": "Reynaud writes that as history the film is a better guide to what Australians since the 1980s believe about Gallipoli than to exactly what happened, while judging its mythic reading close enough to history. The Australian War Memorial notes that Burness's research on the senior officers found poor personal relationships and a breakdown in communication at a moment when cooperation was essential.",
      "historians": [
       "Daniel Reynaud (Avondale University)",
@@ -17507,7 +17507,7 @@
      "source_url": "https://www.awm.gov.au/articles/blog/revisiting-the-charge-at-the-nek"
     },
     "progressive": {
-     "label": "Progressive / Revisionist",
+     "label": "Social & Revisionist",
      "summary": "Reynaud notes that the film's Colonel Robinson, modeled on the Australian officer Antill, speaks with a British accent, giving an impression of British leadership when the officer responsible was Australian. Historian Harvey Broadbent likewise calls 'British bungling' a myth fed by the film, saying the reality was more complicated and that Australian commanders were also culpable.",
      "historians": [
       "Harvey Broadbent (Macquarie University, quoted by the University of Sydney CCE)",
@@ -17524,7 +17524,7 @@
    "debate_question": "Is Zulu a tribute to the soldiers who held Rorke's Drift, or does its heroic framing carry forward Victorian myths of empire?",
    "lenses": {
     "historical": {
-     "label": "Purely Historical",
+     "label": "Historical Evidence",
      "summary": "After survivors brought news of Isandlwana on January 22, 1879, Assistant Commissary James Dalton argued that the small force could not outrun the Zulus, and the defenders built barricades from maize bags and biscuit boxes. The Zulu force led by Dabulamanzi kaMpande attacked the depot and hospital, and the garrison held through more than twelve hours of fighting.",
      "historians": [
       "National Army Museum ('Defence of Rorke's Drift')",
@@ -17542,7 +17542,7 @@
      "source_url": "https://www.bfi.org.uk/features/why-i-love-zulu"
     },
     "moderate": {
-     "label": "Moderate / Synthesis",
+     "label": "Comparative / Synthesis",
      "summary": "Oliver acknowledges criticism of the film as imperial nostalgia, notes it was filmed in apartheid South Africa, and lists inaccuracies such as the portrayal of Private Hook and the overstated Welsh share of the garrison. He argues these do not detract from its dramatic impact, while historian Ian Knight, as cited by Frederick Hale, judged it essentially realistic apart from details of uniforms and equipment.",
      "historians": [
       "John Oliver (British Film Institute)",
@@ -17551,7 +17551,7 @@
      "source_url": "https://www.bfi.org.uk/features/why-i-love-zulu"
     },
     "progressive": {
-     "label": "Progressive / Revisionist",
+     "label": "Social & Revisionist",
      "summary": "Historian Frederick Hale argued that the film appealed to remnants of imperial sentiment and portrayed the defense as Western civilization against 'barbarous' Africans. Historian Dominic Sandbrook notes that the Zulus never saluted the defenders with a song and that the film does not show British troops executing Zulu prisoners afterward.",
      "historians": [
       "Frederick Hale (South African Military History Society Journal, 1996)",
@@ -17567,7 +17567,7 @@
    "debate_question": "Does 300 capture the spirit of Thermopylae through a graphic-novel style, or does its stylized contrast between Greeks and Persians distort both the history and the people it depicts?",
    "lenses": {
     "historical": {
-     "label": "Purely Historical",
+     "label": "Historical Evidence",
      "summary": "At Thermopylae in 480 BCE, the narrow ground limited how many Persians could attack at once, and Greek defenders held the pass for days before a local man, whom Herodotus says sought a reward, showed the Persians a mountain path around it. When the Greeks were surrounded on the last day, Thespians and Thebans fought alongside the Spartans, and the film gives the guide Ephialtes an invented personal grudge.",
      "historians": [
       "Herodotus (The Histories)",
@@ -17584,7 +17584,7 @@
      "source_url": "https://www.nationalreview.com/articles/fact-or-fiction-victor-davis-hanson"
     },
     "moderate": {
-     "label": "Moderate / Synthesis",
+     "label": "Comparative / Synthesis",
      "summary": "Hanson stresses that the film is an impressionistic adaptation of Frank Miller's graphic novel, not Herodotus, and lists departures such as elephants and rhinoceroses, a reimagined Xerxes and the absence of the Thespians. He compares its stylization to Greek art and tragedy, where vase painters used 'heroic nudity' and dramatists reworked myths, while Noreen Humble asks how far Spartan penalties for cowardice shaped the defenders' choices.",
      "historians": [
       "Victor Davis Hanson (National Review, 2007)",
@@ -17593,7 +17593,7 @@
      "source_url": "https://www.nationalreview.com/corner/last-night-300-victor-davis-hanson"
     },
     "progressive": {
-     "label": "Progressive / Revisionist",
+     "label": "Social & Revisionist",
      "summary": "Many Iranians objected that the film shows Persians as decadent, cruel and stupid, and Iran's ambassador to UNESCO called it an insult to Iranian culture. A film critic quoted by RFE/RL noted that Sparta was a slave society, and classicist Emma Stafford records that the film is banned in Iran and widely considered controversial over its depiction of Persians.",
      "historians": [
       "Emma Stafford (University of Leeds, Journal of Classics Teaching)",
