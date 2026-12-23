@@ -67,7 +67,15 @@ async function assertNoMobileOverflow(page) {
 
 async function expectView(page, id) {
   await expect(page.locator(`nav.tabs [data-view="${id}"]`)).toHaveAttribute("aria-selected", "true");
-  await expect.poll(() => cardCount(page)).toBeGreaterThan(0);
+  const expected = {
+    pairs: ["#view > article[id^='pair-']", 135],
+    collections: ["#view > .coll", 15],
+    films: ["#view > .filmcard", 270],
+    timeline: ["#view .tl-item", 270],
+    books: ["#view > .bookcard", 270],
+    extended: ["#view > .eacard", 225]
+  };
+  await expect(page.locator(expected[id][0])).toHaveCount(expected[id][1]);
 }
 
 test("switches cleanly through all six named views", async ({ page }, testInfo) => {
@@ -96,6 +104,15 @@ test("supports direct extended hash navigation, reload, Back, and Forward", asyn
   await expectView(page, "films");
   await page.goForward();
   await expectView(page, "extended");
+
+  await page.locator('nav.tabs [data-view="films"]').click();
+  await expectView(page, "films");
+  await page.locator('nav.tabs [data-view="collections"]').click();
+  await expectView(page, "collections");
+  await page.goBack();
+  await expectView(page, "films");
+  await page.goForward();
+  await expectView(page, "collections");
 });
 
 test("filters standard views by era and search, then restores the full list", async ({ page }) => {
@@ -189,7 +206,11 @@ test("saves, unsaves, and retains saved state after a reload", async ({ page }) 
   await page.reload();
   await expect(page.locator(`#view [data-save="${filmId}"]`).first()).toContainText("Saved");
   await page.locator(`#view [data-save="${filmId}"]`).first().click();
-  await expect(page.locator(`#view [data-save="${filmId}"]`).first()).toContainText("Save");
+  await expect(page.locator(`#view [data-save="${filmId}"]`).first()).toHaveText("☆ Save");
+  await expect(page.locator(`#view [data-save="${filmId}"]`).first()).not.toHaveClass(/(^|\s)on(\s|$)/);
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("hwmg.saved"))))
     .not.toContain(filmId);
+  await page.reload();
+  await expect(page.locator(`#view [data-save="${filmId}"]`).first()).toHaveText("☆ Save");
+  await expect(page.locator(`#view [data-save="${filmId}"]`).first()).not.toHaveClass(/(^|\s)on(\s|$)/);
 });
