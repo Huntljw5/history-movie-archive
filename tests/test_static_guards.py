@@ -180,7 +180,23 @@ def test_node_harness_rejects_encoded_sentinel_leakage(encoded_id):
 def test_analytics_routes_match_exact_expected_paths():
     errors, warnings = guards.run_analytics(shutil.which("node"), ANALYTICS_SOURCE, True)
     assert not errors, errors
-    assert len([warning for warning in warnings if "RELEASE BLOCKER" in warning]) == 5
+    assert len([warning for warning in warnings if "RELEASE BLOCKER" in warning]) == 9
+
+
+def test_analytics_validated_fixture_rejects_bad_routes():
+    source = """
+    window.goatcounter = { path: function(p) {
+      const base = p.split("?")[0];
+      const h = location.hash;
+      if (["#pair=P01", "#film=hw:dunkirk:2017", "#view=books"].includes(h))
+        return base + h;
+      const view = new URLSearchParams(location.search).get("view");
+      return view === "books" ? base + "?view=books" : base;
+    }};
+    """
+    errors, warnings = guards.run_analytics(shutil.which("node"), source, True)
+    assert not errors, errors
+    assert not warnings
 
 
 def test_required_node_does_not_fall_back_to_static_mode():

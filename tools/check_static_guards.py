@@ -793,6 +793,18 @@ def _case_scenarios():
          "hash": "#film=hw:synthetic:2046%26saved%3D" + sentinel,
          "expected": "/index.html", "leak": sentinel,
          "known_unsafe": "/index.html#film=hw:synthetic:2046%26saved%3D" + sentinel},
+        {"name": "unknown view", "path": "/index.html", "search": "",
+         "hash": "#view=unknown", "expected": "/index.html",
+         "known_unsafe": "/index.html#view=unknown"},
+        {"name": "noncanonical pair", "path": "/index.html", "search": "",
+         "hash": "#pair=P01-extra", "expected": "/index.html",
+         "known_unsafe": "/index.html#pair=P01-extra"},
+        {"name": "noncanonical film", "path": "/index.html", "search": "",
+         "hash": "#film=not-a-film", "expected": "/index.html",
+         "known_unsafe": "/index.html#film=not-a-film"},
+        {"name": "unknown view query", "path": "/index.html?view=unknown",
+         "search": "?view=unknown", "hash": "", "expected": "/index.html",
+         "known_unsafe": "/index.html?view=unknown"},
     ]
 
 
