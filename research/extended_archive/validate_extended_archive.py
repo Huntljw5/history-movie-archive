@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -16,6 +17,14 @@ ENR = os.path.join(HERE, "History_War_Extended_Archive_Batch1_enriched.csv")
 MASTER = os.path.join(ROOT, "data", "hw_films_master.csv")
 PINNED = os.path.join(HERE, "pinned_c1_c15_master_snapshot.csv")
 RATINGS = {"", "G", "PG", "PG-13", "R", "NC-17", "TV-G", "TV-PG", "TV-14", "TV-MA", "Not Rated", "Approved"}
+BASELINE_COLUMNS = ("film_id,title,original_title,release_year,format,director,runtime_min,country,language,"
+                    "content_rating,imdb_rating,imdb_id,era,conflict,historical_event,year_depicted_start,"
+                    "year_depicted_end,perspective,intensity,accuracy_tier,what_it_gets_right,what_it_invents,"
+                    "accuracy_source,why_watch,book_title,book_author,book_year,book_isbn13,notes").split(",")
+ENRICHED_SCHEMAS = (
+    BASELINE_COLUMNS + ["poster_url", "poster_source"],
+    BASELINE_COLUMNS + ["poster_url", "poster_source", "trailer_url", "trailer_channel"],
+)
 
 
 def slug(fid):
@@ -52,6 +61,13 @@ def main(argv=None):
                         help="output JSON path; pass an empty string to skip writing")
     args = parser.parse_args(argv)
     try:
+        if args.output:
+            for path in (args.baseline, args.enriched, args.master, args.pinned):
+                if (os.path.realpath(args.output) == os.path.realpath(path) or
+                        (os.path.exists(args.output) and os.path.exists(path) and
+                         os.path.samefile(args.output, path))):
+                    print(f"ERROR: output aliases input: {path}")
+                    return 1
         bcols, base = read_csv(args.baseline)
         ecols, enr = read_csv(args.enriched)
         mcols, master = read_csv(args.master)
@@ -72,7 +88,7 @@ def main(argv=None):
         return 1
     if len(enr) != args.expected_rows:
         errors.append(f"rows={len(enr)} != {args.expected_rows}")
-    if ecols != bcols + ["poster_url", "poster_source"]:
+    if bcols != BASELINE_COLUMNS or ecols not in ENRICHED_SCHEMAS:
         errors.append(f"unexpected columns: {len(ecols)}")
     for key in ("film_id", "imdb_id"):
         duplicates = [x for x, count in collections.Counter(r[key] for r in enr).items() if count > 1]
@@ -164,8 +180,16 @@ def main(argv=None):
            "baseline_sha256": hashlib.sha256(open(args.baseline, "rb").read()).hexdigest(),
            "errors": errors, "warnings": warnings}
     if args.output:
-        with open(args.output, "w", encoding="utf-8") as fh:
-            json.dump(res, fh, indent=1, ensure_ascii=False)
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+                                             dir=os.path.dirname(os.path.abspath(args.output))) as fh:
+                tmp = fh.name
+                json.dump(res, fh, indent=1, ensure_ascii=False)
+            os.replace(tmp, args.output)
+        finally:
+            if tmp and os.path.exists(tmp):
+                os.unlink(tmp)
     print(json.dumps({k: v for k, v in res.items() if k != "gaps"}, indent=1, ensure_ascii=False))
     print("gaps", json.dumps({k: v for k, v in res["gaps"].items() if k != "content_rating"}, ensure_ascii=False))
     print("ERRORS", len(errors), "WARNINGS", len(warnings))

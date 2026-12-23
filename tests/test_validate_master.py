@@ -65,3 +65,50 @@ def test_imdb_dump_cross_check(master_data, tmp_path):
     result = run(MASTER, *args)
     assert result.returncode != 0
     assert "FAKE-1: year" in result.stdout and "FAKE-2: IMDb ID" in result.stdout
+
+
+def test_escaped_quotes_and_multiline(master_data):
+    films, _, _, save, validate = master_data
+    films[0]["notes"] = 'Synthetic "quote"\nsecond line'
+    save()
+    result = validate()
+    assert result.returncode == 0, result.stdout
+    assert "IMDb dumps absent; cross-check skipped" in result.stdout
+
+
+@pytest.mark.parametrize(("option", "value", "message"), [
+    ("--films", 3, "Expected 3 films, got 2"),
+    ("--pairs", 2, "Expected 2 pairs, got 1"),
+    ("--collections", 2, "Expected 2 collections, got 1"),
+])
+def test_individual_expected_counts(master_data, tmp_path, option, value, message):
+    result = run(MASTER, "--data-dir", tmp_path, "--imdb-dir", tmp_path / "no-imdb",
+                 "--films", 2, "--pairs", 1, "--collections", 1, option, value)
+    assert result.returncode != 0 and message in result.stdout
+    assert result.stdout == run(MASTER, "--data-dir", tmp_path, "--imdb-dir", tmp_path / "no-imdb",
+                                "--films", 2, "--pairs", 1, "--collections", 1, option, value).stdout
+
+
+def test_pair_rows_cannot_cross_wire_or_reuse_members(master_data, tmp_path):
+    films, pairs, collections, save, _ = master_data
+    for row, fid, iid, partner in ((films[0], "FAKE-3", "tt9000003", "FAKE-4"),
+                                    (films[1], "FAKE-4", "tt9000004", "FAKE-3")):
+        films.append({**row, "film_id": fid, "imdb_id": iid, "paired_film_id": partner,
+                      "pair_id": "P-FAKE-2"})
+    pairs.append({**pairs[0], "pair_id": "P-FAKE-2", "film_a_id": "FAKE-3", "film_b_id": "FAKE-4"})
+    collections[0].update(film_ids="FAKE-1;FAKE-2;FAKE-3;FAKE-4", pair_ids="P-FAKE;P-FAKE-2")
+    save()
+    args = ("--data-dir", tmp_path, "--imdb-dir", tmp_path / "no-imdb",
+            "--films", 4, "--pairs", 2, "--collections", 1)
+    assert run(MASTER, *args).returncode == 0
+    pairs[0]["film_b_id"], pairs[1]["film_b_id"] = pairs[1]["film_b_id"], pairs[0]["film_b_id"]
+    save()
+    result = run(MASTER, *args)
+    assert result.returncode != 0 and result.stdout.count("pair_id or paired_film_id mismatch") == 2
+    pairs[1]["film_b_id"] = pairs[0]["film_b_id"]
+    save()
+    result = run(MASTER, *args)
+    assert result.returncode != 0 and "film_id FAKE-4 used 2 times" in result.stdout
+    pairs[1]["pair_id"] = pairs[0]["pair_id"]
+    save()
+    assert "Duplicate pair_id" in run(MASTER, *args).stdout

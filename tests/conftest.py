@@ -12,6 +12,9 @@ EXTENDED = ROOT / "research" / "extended_archive" / "validate_extended_archive.p
 spec = importlib.util.spec_from_file_location("validate_master", MASTER)
 master_validator = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(master_validator)
+spec = importlib.util.spec_from_file_location("extended_validator", EXTENDED)
+extended_validator = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(extended_validator)
 
 
 def write_csv(path, header, rows):
@@ -64,8 +67,7 @@ def master_data(tmp_path):
 
 @pytest.fixture
 def extended_data(tmp_path):
-    header = ["film_id", "title", "release_year", "format", "imdb_id", "director", "country",
-              "language", "content_rating", "imdb_rating", "notes"]
+    header = extended_validator.BASELINE_COLUMNS
     base = [dict.fromkeys(header, "")]
     base[0].update(film_id="EA-FAKE", title="Synthetic extended film", release_year="2001",
                    format="Feature Film", imdb_id="tt9000003", notes="EA1-A")

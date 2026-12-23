@@ -190,6 +190,10 @@ def main(argv=None):
             if other["paired_film_id"] != fid or other["pair_id"] != f["pair_id"]:
                 errors.append(f"{fid}: non-reciprocal paired_film_id {f['paired_film_id']}")
 
+    pair_members = Counter(member for p in pairs for member in (p["film_a_id"], p["film_b_id"]))
+    for member, count in pair_members.items():
+        if count > 1:
+            errors.append(f"film_id {member} used {count} times in pair rows")
     for p in pairs:
         pid = p["pair_id"]
         if p["pairing_type"] not in PAIRING_TYPES:
@@ -201,6 +205,10 @@ def main(argv=None):
         else:
             if fa["pair_role"] != "A" or fb["pair_role"] != "B":
                 errors.append(f"{pid}: pair_role mismatch ({fa['pair_role']}/{fb['pair_role']})")
+            if (fa["pair_id"] != pid or fb["pair_id"] != pid or
+                    fa["paired_film_id"] != p["film_b_id"] or
+                    fb["paired_film_id"] != p["film_a_id"]):
+                errors.append(f"{pid}: pair_id or paired_film_id mismatch with pair members")
             try:
                 rt_sum = int(fa["runtime_min"]) + int(fb["runtime_min"])
                 if int(p["combined_runtime_min"]) != rt_sum:

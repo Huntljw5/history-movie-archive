@@ -4,7 +4,7 @@ import json
 import pytest
 from PIL import Image
 
-from conftest import EXTENDED, run
+from conftest import EXTENDED, extended_validator, run, write_csv
 
 
 def test_import_has_no_side_effects(tmp_path, monkeypatch):
@@ -96,3 +96,36 @@ def test_poster_validation_and_json_output(extended_data, tmp_path):
     result = run(EXTENDED, *args)
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(output.read_text(encoding="utf-8"))["coverage"]["posters"] == 1
+
+
+@pytest.mark.parametrize("input_name", ["base.csv", "enriched.csv", "master.csv", "pinned.csv"])
+@pytest.mark.parametrize("alias", ["exact", "symlink", "hardlink"])
+def test_output_cannot_alias_input(extended_data, tmp_path, input_name, alias):
+    target = tmp_path / input_name
+    before = target.read_bytes()
+    output = target if alias == "exact" else tmp_path / "alias"
+    if alias == "symlink":
+        output.symlink_to(target)
+    elif alias == "hardlink":
+        output.hardlink_to(target)
+    result = run(EXTENDED, "--baseline", tmp_path / "base.csv", "--enriched", tmp_path / "enriched.csv",
+                 "--master", tmp_path / "master.csv", "--pinned", tmp_path / "pinned.csv",
+                 "--poster-dir", "", "--output", output)
+    assert result.returncode != 0 and "output aliases input" in result.stdout
+    assert target.read_bytes() == before
+
+
+@pytest.mark.parametrize(("extension", "valid"), [
+    (["poster_url", "poster_source"], True),
+    (["poster_url", "poster_source", "trailer_url", "trailer_channel"], True),
+    (["poster_url", "poster_source", "unknown"], False),
+    (["poster_source", "poster_url"], False),
+])
+def test_known_extended_schemas(extended_data, tmp_path, extension, valid):
+    _, enriched, _, _, _, validate = extended_data
+    rows = [{**enriched[0], **dict.fromkeys(extension, "")}]
+    write_csv(tmp_path / "enriched.csv", extended_validator.BASELINE_COLUMNS + extension, rows)
+    result = validate()
+    assert (result.returncode == 0) == valid, result.stdout
+    if not valid:
+        assert "unexpected columns" in result.stdout
