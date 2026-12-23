@@ -1312,8 +1312,8 @@ route();
     ["unavailable", "Unavailable saved items"]
   ];
   const compareItems = (a, b) =>
-    a.title.localeCompare(b.title, undefined, {sensitivity: "base", numeric: true}) ||
-    a.id.localeCompare(b.id);
+    a.title.localeCompare(b.title, "en", {sensitivity: "base", numeric: true}) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const entry = (id, title, detail, type) => ({id, title, detail: detail || "", type});
 
   function collectItems(){
@@ -1456,7 +1456,7 @@ route();
   }
 
   function markdownEscape(value){
-    return String(value).replace(/([\\`*_{}\[\]()#+.!|>~-])/g, "\\$1").replace(/\r?\n/g, " ");
+    return String(value).replace(/([\\`*_{}\[\]()#+.!|<>~-])/g, "\\$1").replace(/\r?\n/g, " ");
   }
   function markdownText(){
     const buckets = collectItems();

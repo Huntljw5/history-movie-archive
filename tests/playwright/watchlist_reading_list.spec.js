@@ -184,7 +184,7 @@ test("shows loading and unavailable archive IDs instead of treating them as an e
 });
 
 test("exports escaped Markdown and RFC 4180 CSV with formula-prefix neutralization", async ({ page }) => {
-  const formulaTitles = ["=SUM(1,1)", "  +danger", "\t-danger", "\r@danger", "\n=bad", 'A, "quoted"\r\n[line](target)*_'];
+  const formulaTitles = ["=SUM(1,1)", "  +danger", "\t-danger", "\r@danger", "\n=bad", 'A, "quoted"\r\n[line](target)*_ <tag>'];
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "clipboard", {configurable: true, value: {
       writeText: async text => { window.__clipboardPayload = text; }
@@ -197,17 +197,34 @@ test("exports escaped Markdown and RFC 4180 CSV with formula-prefix neutralizati
       saved.add(DATA.films[index].film_id);
     }
   }, formulaTitles);
+  await page.evaluate(() => {
+    window.__createdUrls = [];
+    window.__revokedUrls = [];
+    const createObjectURL = URL.createObjectURL.bind(URL);
+    const revokeObjectURL = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = blob => {
+      const url = createObjectURL(blob);
+      window.__createdUrls.push(url);
+      return url;
+    };
+    URL.revokeObjectURL = url => {
+      window.__revokedUrls.push(url);
+      revokeObjectURL(url);
+    };
+  });
   const before = await page.evaluate(() => Object.keys(localStorage).sort().map(key => [key, localStorage.getItem(key)]));
   await page.locator("#watchlistOpen").click();
   await page.locator('[data-watchlist-export="markdown"]').click();
   await expect.poll(() => page.evaluate(() => window.__clipboardPayload)).toContain("\\[");
+  await expect.poll(() => page.evaluate(() => window.__clipboardPayload)).toContain("\\<tag\\>");
+  await expect.poll(() => page.evaluate(() => window.__clipboardPayload)).toContain("\\[line\\]");
   expect(await page.evaluate(() => Object.keys(localStorage).sort().map(key => [key, localStorage.getItem(key)]))).toEqual(before);
 
   const markdownDownloadPromise = page.waitForEvent("download");
   await page.locator('[data-watchlist-download="markdown"]').click();
   const markdownDownload = await markdownDownloadPromise;
   const markdownFile = fs.readFileSync(await markdownDownload.path(), "utf8");
-  expect(markdownFile).toContain("\\[line\\]\\(target\\)\\*\\_");
+  expect(markdownFile).toContain("\\[line\\]\\(target\\)\\*\\_ \\<tag\\>");
 
   const downloadPromise = page.waitForEvent("download");
   await page.locator('[data-watchlist-download="csv"]').click();
@@ -220,6 +237,8 @@ test("exports escaped Markdown and RFC 4180 CSV with formula-prefix neutralizati
     expect(rows.some(row => row[1] === "'" + title)).toBe(true);
   }
   expect(rows.some(row => row[1] === formulaTitles[5])).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.__revokedUrls.length)).toBe(2);
+  expect(await page.evaluate(() => window.__createdUrls)).toEqual(await page.evaluate(() => window.__revokedUrls));
   expect(await page.evaluate(() => Object.keys(localStorage).sort().map(key => [key, localStorage.getItem(key)]))).toEqual(before);
 });
 
