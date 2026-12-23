@@ -401,6 +401,51 @@ def test_mixed_dns_answers_block_entire_destination(mocked_urlopen, monkeypatch)
     assert not calls
 
 
+@pytest.mark.parametrize("address", [
+    "0.0.0.0", "127.255.255.255", "10.0.0.0", "10.255.255.255",
+    "172.16.0.0", "172.31.255.255", "192.168.0.0", "192.168.255.255",
+    "169.254.0.1", "224.0.0.1", "240.0.0.1",
+    "::", "::1", "fc00::1", "fdff:ffff::1", "fe80::1", "fec0::1", "ff02::1",
+    "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:224.0.0.1", "::ffff:240.0.0.1",
+])
+def test_restricted_address_classes_are_blocked(mocked_urlopen, monkeypatch, address):
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    monkeypatch.setattr(socket, "getaddrinfo", lambda _host, port, **_kwargs: [
+        (family, socket.SOCK_STREAM, 6, "", (address, port)),
+    ])
+    _, calls = mocked_urlopen
+    assert link_health.check_url("https://example.test/", checked_at=CHECKED_AT)["classification"] == "blocked_destination"
+    assert not calls
+
+
+@pytest.mark.parametrize("address", ["8.8.8.8", "2606:4700:4700::1111"])
+def test_public_address_classes_are_allowed(mocked_urlopen, monkeypatch, address):
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    monkeypatch.setattr(socket, "getaddrinfo", lambda _host, port, **_kwargs: [
+        (family, socket.SOCK_STREAM, 6, "", (address, port)),
+    ])
+    responses, calls = mocked_urlopen
+    url = "https://example.test/"
+    responses[url] = MockResponse(200)
+    assert link_health.check_url(url, checked_at=CHECKED_AT)["classification"] == "ok"
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("url", ["http://example.test:0/", "https://example.test:0/"])
+def test_explicit_port_zero_is_invalid(mocked_urlopen, url):
+    _, calls = mocked_urlopen
+    assert link_health.check_url(url, checked_at=CHECKED_AT)["classification"] == "invalid_url"
+    assert not calls
+
+
+def test_malformed_redirect_location_is_invalid(mocked_urlopen):
+    responses, calls = mocked_urlopen
+    url = "https://example.test/start"
+    responses[url] = MockResponse(302, url, {"Location": "https://[broken"})
+    assert link_health.check_url(url, checked_at=CHECKED_AT)["classification"] == "invalid_url"
+    assert [call[0] for call in calls] == [url]
+
+
 def test_malformed_url_is_classified_per_row(tmp_path, mocked_urlopen):
     source = tmp_path / "input.csv"
     source.write_text("film_id,url\nF1,https://[broken\nF2,https://example.test/good\n")

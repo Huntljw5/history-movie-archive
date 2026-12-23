@@ -34,3 +34,7 @@ contacted, with each redirect checked independently; Amazon store links are
 skipped. A generic `ok` or `redirect` indicates an HTTP response, not that page
 content was verified. Blocked, transient, and malformed responses are not
 evidence that a link is dead.
+
+Reports default to standard output. If using `--output`, choose a dedicated
+report directory outside the audited asset tree; the CSV alias check does not
+protect asset files.

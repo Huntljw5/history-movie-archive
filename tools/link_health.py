@@ -72,8 +72,8 @@ def _parse_url(url: str) -> Any:
             raise InvalidURL("HTTP(S) URL required")
         if parsed.username is not None or parsed.password is not None:
             raise InvalidURL("userinfo is not allowed")
-        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
-        if not 1 <= port <= 65535:
+        port = parsed.port
+        if port is not None and not 1 <= port <= 65535:
             raise InvalidURL("invalid port")
         return parsed
     except (ValueError, UnicodeError) as error:
@@ -82,14 +82,16 @@ def _parse_url(url: str) -> Any:
 
 def _public_addresses(url: str) -> tuple[Any, list[str]]:
     parsed = _parse_url(url)
-    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme.lower() == "https" else 80)
     addresses = list(dict.fromkeys(item[4][0] for item in
                                    socket.getaddrinfo(parsed.hostname, port, type=socket.SOCK_STREAM)))
     if not addresses:
         raise OSError("no addresses")
     ips = [ipaddress.ip_address(address) for address in addresses]
     ips += [ip.ipv4_mapped for ip in ips if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped]
-    if any(not ip.is_global or ip.is_multicast for ip in ips):
+    if any(not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_unspecified or
+           ip.is_loopback or ip.is_link_local or ip.is_private or
+           (isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local) for ip in ips):
         raise BlockedDestination("destination is not public")
     return parsed, addresses
 
@@ -98,7 +100,7 @@ def _public_addresses(url: str) -> tuple[Any, list[str]]:
 def urlopen(url: str, timeout: float):
     """Fetch exactly one hop, connecting only to an address checked above."""
     parsed, addresses = _public_addresses(url)
-    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme.lower() == "https" else 80)
     connection = http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
     try:
         connection.sock = socket.create_connection((addresses[0], port), timeout)
@@ -222,7 +224,10 @@ def check_url(
                 if _is_challenge(response):
                     return _record(film_id, field, url, "access_blocked", status, current, timestamp)
                 if status in (301, 302, 303, 307, 308) and location:
-                    current = urljoin(current, location)
+                    try:
+                        current = urljoin(current, location)
+                    except ValueError as error:
+                        raise InvalidURL("invalid redirect location") from error
                     continue
                 final = url if youtube and current.startswith(YOUTUBE_OEMBED + "?") else current
                 classification = _classify_status(status, final, url)
