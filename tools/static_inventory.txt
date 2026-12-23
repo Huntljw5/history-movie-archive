@@ -1,0 +1,11 @@
+# Required published files; data-referenced posters and HTML-referenced assets are checked too.
+.nojekyll
+CNAME
+data.json
+extended_archive.json
+index.html
+robots.txt
+sitemap.xml
+assets/watchlist-tools-core.js
+assets/watchlist-tools.css
+assets/watchlist-tools.js
