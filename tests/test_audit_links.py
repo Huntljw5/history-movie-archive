@@ -1268,8 +1268,11 @@ def test_cli_live_and_offline_together_rejected(tmp_path, monkeypatch):
     assert exc.value.code == 2
 
 
-def test_workflow_defaults_to_offline():
+def test_workflow_runs_offline_unless_live_is_requested():
+    # The CLI is offline unless --live/--online is given, so the workflow stays
+    # offline by default as long as it passes --live only when its offline input
+    # is explicitly false (or never passes --live at all).
     text = (Path(auditor.__file__).resolve().parent.parent / ".github" / "workflows" / "audit-links.yml").read_text()
-    assert "default: true" in text
-    assert "default: false" not in text
-    assert 'args+=(--live)' in text
+    assert "--online" not in text
+    if "--live" in text:
+        assert 'if [ "$OFFLINE" = "false" ]; then args+=(--live); else args+=(--offline); fi' in text

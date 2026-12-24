@@ -18,9 +18,9 @@ compatibility), the auditor makes no network or DNS requests. It still runs
 the local URL syntax checks (see below) and checks local posters and
 affiliate tags. Network checks run only when `--live` (or its alias
 `--online`) is given explicitly; `--live` and `--offline` cannot be combined.
-The manual-only GitHub Actions workflow is also offline by default: its
-`offline` input defaults to `true`, and live checks run only when `offline`
-is set to `false`, which passes `--live`. Until the owner approves live
+The manual-only GitHub Actions workflow is also offline by default, because
+it never passes `--live` unless its `offline` input is explicitly set to
+`false`. Until the owner approves live
 checks and sets rate limits and a total time budget, keep audits offline.
 
 The default reports are deterministic for identical inputs and check results.
