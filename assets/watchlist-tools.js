@@ -104,6 +104,7 @@
   let attemptTimer = null;
   const PRINT_START_GRACE_MS = 10000;  // print() returned, rendering never observed to start
   const PRINT_WATCH_INTERVAL_MS = 250;
+  const STALE_AFTERPRINT_WINDOW_MS = 60000;
 
   function printMediaActive() {
     try { return !!(window.matchMedia && window.matchMedia("print").matches); } catch (e) { return false; }
@@ -111,9 +112,22 @@
   function clearAttemptTimer() {
     if (attemptTimer !== null) { clearInterval(attemptTimer); attemptTimer = null; }
   }
+  // MVHC-132 (Copilot spot-check): afterprint events carry no attempt id, so print()
+  // calls are matched to afterprint events in call order. Every syllabus print() call gets
+  // one entry here; an afterprint settles the oldest entry still awaiting one. An attempt
+  // that ends without its afterprint (fallback timeout, leaving print media, dialog
+  // close/cancel) keeps its entry as "ended", so a later stale afterprint for it settles
+  // that old entry instead of ending a newer attempt.
+  const printCalls = []; // {attemptId, state: null | "ended" | "afterprint", endedAt}
+  function settleCallWithoutAfterprint(attemptId) {
+    for (const c of printCalls) {
+      if (c.attemptId === attemptId && !c.state) { c.state = "ended"; c.endedAt = Date.now(); return; }
+    }
+  }
   // Ends the active attempt. With an attemptId, a stale callback from an earlier attempt is ignored.
-  function endSyllabusPrint(attemptId) {
+  function endSyllabusPrint(attemptId, viaAfterprint) {
     if (typeof attemptId === "number" && attemptId !== activePrintId) return;
+    if (!viaAfterprint && syllabusPrintActive) settleCallWithoutAfterprint(activePrintId);
     clearAttemptTimer();
     syllabusPrintActive = false;
     attemptSawBeforePrint = false;
@@ -144,6 +158,8 @@
     attemptEnteredMedia = printMediaActive();
     document.body.classList.add("wl-printing");
     let returned = false;
+    const call = { attemptId, state: null, endedAt: 0, sawBefore: false };
+    printCalls.push(call);
     try {
       window.print();
       returned = true;
@@ -151,6 +167,7 @@
       if (attemptId !== activePrintId) {
         // Superseded while print() ran (e.g. dialog closed): leave the newer state alone.
       } else if (!returned) {
+        printCalls.splice(printCalls.indexOf(call), 1); // threw: no afterprint will follow
         endSyllabusPrint(attemptId); // window.print() threw
       } else if (syllabusPrintActive) {
         // Blocking browsers return after the dialog closes (afterprint already cleared it).
@@ -160,17 +177,40 @@
     }
   }
   window.addEventListener("beforeprint", () => {
+    // Attribute beforeprint to the newest print() call still awaiting its afterprint.
+    for (let i = printCalls.length - 1; i >= 0; i--) {
+      if (printCalls[i].state !== "afterprint") { printCalls[i].sawBefore = true; break; }
+    }
     if (!syllabusPrintActive) return;
     attemptSawBeforePrint = true;
     if (printMediaActive()) attemptEnteredMedia = true;
   });
   window.addEventListener("afterprint", () => {
+    const now = Date.now();
+    for (let i = printCalls.length - 1; i >= 0; i--) {
+      const c = printCalls[i];
+      if (c.attemptId === activePrintId && syllabusPrintActive) continue;
+      // Completed calls of inactive attempts are finished business.
+      if (c.state === "afterprint") printCalls.splice(i, 1);
+      // A call that ended without afterprint and never produced one within the window is
+      // treated as never going to, so it cannot absorb a later attempt's real completion.
+      else if (c.state === "ended" && now - c.endedAt > STALE_AFTERPRINT_WINDOW_MS) printCalls.splice(i, 1);
+    }
+    // Which print() call does this afterprint finish? In order of preference:
+    //  1. the oldest call whose attempt already ended without afterprint (late stale one);
+    //  2. the oldest call that started rendering (saw beforeprint) and awaits afterprint;
+    //  3. the oldest call still awaiting afterprint.
+    // A newer print() call supersedes an earlier one that never started rendering, so such
+    // an earlier call does not claim the newer attempt's own afterprint (race test R3).
+    const awaiting = c => c.state !== "afterprint";
+    const call = printCalls.find(c => c.state === "ended")
+      || printCalls.find(c => awaiting(c) && c.sawBefore)
+      || printCalls.find(awaiting);
+    if (call) call.state = "afterprint";
     if (!syllabusPrintActive) return;
-    // A repeated attempt can start while the previous attempt's preview is still open and before
-    // its rendering began; that earlier attempt's late afterprint must not cancel the new one.
-    // Once the new attempt has seen its own beforeprint, afterprint belongs to it.
-    if (activePrintId > 1 && !attemptSawBeforePrint && !attemptEnteredMedia) return;
-    endSyllabusPrint(activePrintId);
+    if (!call) return; // afterprint with no outstanding syllabus print() (e.g. normal page print)
+    if (call.attemptId !== activePrintId) return; // stale completion of an earlier attempt
+    endSyllabusPrint(activePrintId, true);
   });
   if (window.matchMedia) {
     const printMedia = window.matchMedia("print");
@@ -184,7 +224,8 @@
     else if (printMedia.addListener) printMedia.addListener(onPrintChange);
   }
   // Dialog close / cancel (Escape) invalidate the active attempt so late callbacks are stale.
-  function endAndInvalidate() { activePrintId += 1; endSyllabusPrint(); }
+  // End first so the ending attempt's own print() call is the one marked settled.
+  function endAndInvalidate() { endSyllabusPrint(); activePrintId += 1; }
   syllabusDlg.addEventListener("close", () => { endAndInvalidate(); restoreFocus(); });
   syllabusDlg.addEventListener("cancel", endAndInvalidate);
 
