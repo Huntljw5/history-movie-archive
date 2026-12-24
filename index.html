@@ -2,6 +2,7 @@
 <html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23fbf6ea' stroke='%239a7426' stroke-width='4'/%3E%3Ctext x='32' y='40' text-anchor='middle' font-family='Georgia,serif' font-weight='700' font-size='24' fill='%239a7426'%3EHW%3C/text%3E%3C/svg%3E">
 <title>The History &amp; War Movie Guide — 270 Paired Films &amp; 225 Extended Archive Titles</title>
@@ -268,17 +269,73 @@ html[data-theme="dark"] .dl-card[data-dl="progressive"],html[data-theme="dark"] 
 </style>
 <script>
   window.goatcounter = {
+    // Analytics path privacy (Dot PR #81): report only exact canonical routes.
+    // Allowed: #view=<V>, #pair=<P01..P135>, #film=<hw:slug:yyyy>, or (no hash) ?view=<V>,
+    // where V is one of the six tab views and pair/film IDs exist in the embedded catalog.
+    // Anything else (unknown views, trailing &..., #saved=..., encoded or malformed
+    // payloads, extra query parameters) is reported as the bare pathname.
     path: function(p) {
-      var base = p.split('?')[0];
-      var h = (location.hash || '').trim();
-      if (/^#(pair|film|view)=/.test(h)) return base + h;
-      var view = new URLSearchParams(location.search).get('view');
-      return view ? base + '?view=' + encodeURIComponent(view) : base;
+      var base = String(p || '/').split('?')[0].split('#')[0] || '/';
+      var VIEWS = ['pairs', 'collections', 'films', 'timeline', 'books', 'extended'];
+      function known(list, key, id) {
+        try {
+          if (typeof DATA === 'undefined' || !DATA || !DATA[list]) return false;
+          for (var i = 0; i < DATA[list].length; i++) {
+            if (DATA[list][i] && DATA[list][i][key] === id) return true;
+          }
+        } catch (e) {}
+        return false;
+      }
+      var h = location.hash || '';
+      var m;
+      if (h) {
+        if ((m = /^#view=([a-z]+)$/.exec(h)) && VIEWS.indexOf(m[1]) !== -1) return base + h;
+        if ((m = /^#pair=(P(?:0[1-9]|[1-9][0-9]|1[0-2][0-9]|13[0-5]))$/.exec(h)) && known('pairs', 'pair_id', m[1])) return base + h;
+        if ((m = /^#film=(hw:[a-z0-9-]+:[0-9]{4})$/.exec(h)) && known('films', 'film_id', m[1])) return base + h;
+        return base;
+      }
+      var s = location.search || '';
+      if ((m = /^\?view=([a-z]+)$/.exec(s)) && VIEWS.indexOf(m[1]) !== -1) return base + '?view=' + m[1];
+      return base;
+    },
+    // Referrer privacy (Dot PR #89): GoatCounter sends document.referrer as r=.
+    // Same-origin referrers keep only origin + pathname; cross-origin referrers keep only
+    // the origin. Query strings and fragments are never reported; parse errors give ''.
+    referrer: function(r) {
+      try {
+        if (!r || typeof URL !== 'function') return '';
+        var u = new URL(String(r));
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+        if (u.origin === location.origin) return u.origin + (u.pathname || '/');
+        return u.origin;
+      } catch (e) { return ''; }
     }
   };
+    // GoatCounter also sends location.search verbatim as q=. Privacy-preserving fail-closed
+    // rule (Dot review 003, PR #20 Round 2): the URL is NEVER rewritten. Analytics (count.js)
+    // loads only when the query is empty or exactly ?view=<one of the six allowed views>.
+    // Any other query (UTM campaign parameters, mixed view+UTM, unknown or extra parameters)
+    // suppresses analytics entirely for that page load: no count.js load, no count, and no
+    // query value is transmitted. The address bar, campaign parameters and hash stay as-is.
+    (function() {
+      var ok = false;
+      try {
+        var s = location.search || '';
+        ok = !s || /^\?view=(pairs|collections|films|timeline|books|extended)$/.test(s);
+      } catch (e) { ok = false; }
+      if (!ok) {
+        try { window.goatcounter.no_onload = true; window.goatcounter.no_events = true; } catch (e) {}
+        return;
+      }
+      try {
+        var gc = document.createElement('script');
+        gc.async = true;
+        gc.setAttribute('data-goatcounter', 'https://historymoviearchive.goatcounter.com/count');
+        gc.src = '//gc.zgo.at/count.js';
+        (document.head || document.documentElement).appendChild(gc);
+      } catch (e) {}
+    })();
 </script>
-<script data-goatcounter="https://historymoviearchive.goatcounter.com/count"
-        async src="//gc.zgo.at/count.js"></script>
 </head>
 <body>
 <header class="mast">
