@@ -92,38 +92,101 @@
   importDlg.addEventListener("close", () => { clearSharedHash(); restoreFocus(); });
   // PR #86 print lifecycle: "wl-printing" is set ONLY while the syllabus Print action runs,
   // never when the syllabus dialog merely opens, so normal whole-page printing is unaffected.
+  // PR #89: every cleanup is bound to the active print attempt (monotonically increasing
+  // activePrintId). There is no zero-delay timer: window.print() may return before print media
+  // becomes active, so an attempt that has not started rendering stays active until
+  // afterprint, until print media is entered and then left, until the dialog closes/cancels,
+  // or until a bounded fallback timeout for that attempt.
   let syllabusPrintActive = false;
-  function endSyllabusPrint() {
+  let activePrintId = 0;
+  let attemptSawBeforePrint = false; // beforeprint fired for the active attempt
+  let attemptEnteredMedia = false;   // print media observed active during the active attempt
+  let attemptTimer = null;
+  const PRINT_START_GRACE_MS = 10000;  // print() returned, rendering never observed to start
+  const PRINT_WATCH_INTERVAL_MS = 250;
+
+  function printMediaActive() {
+    try { return !!(window.matchMedia && window.matchMedia("print").matches); } catch (e) { return false; }
+  }
+  function clearAttemptTimer() {
+    if (attemptTimer !== null) { clearInterval(attemptTimer); attemptTimer = null; }
+  }
+  // Ends the active attempt. With an attemptId, a stale callback from an earlier attempt is ignored.
+  function endSyllabusPrint(attemptId) {
+    if (typeof attemptId === "number" && attemptId !== activePrintId) return;
+    clearAttemptTimer();
     syllabusPrintActive = false;
+    attemptSawBeforePrint = false;
+    attemptEnteredMedia = false;
     document.body.classList.remove("wl-printing");
+  }
+  // Polls this attempt's print-media state (matchMedia change events can be delivered late or
+  // coalesced, so the state is read directly). Marks media entry, ends the attempt once media
+  // was entered and left again, and applies the bounded start grace if rendering never starts.
+  function startAttemptWatch(attemptId) {
+    clearAttemptTimer();
+    const startedAt = Date.now();
+    attemptTimer = setInterval(() => {
+      if (attemptId !== activePrintId || !syllabusPrintActive) { clearAttemptTimer(); return; } // stale attempt
+      if (printMediaActive()) { attemptEnteredMedia = true; return; }
+      if (attemptEnteredMedia) { endSyllabusPrint(attemptId); return; } // entered print media, now left it
+      if (Date.now() - startedAt >= PRINT_START_GRACE_MS) endSyllabusPrint(attemptId); // rendering never started
+    }, PRINT_WATCH_INTERVAL_MS);
   }
   function printSyllabus() {
     if (!syllabusDlg.open) return;
-    endSyllabusPrint();
+    // New attempt: invalidate any earlier attempt and cancel its pending timer.
+    clearAttemptTimer();
+    activePrintId += 1;
+    const attemptId = activePrintId;
     syllabusPrintActive = true;
+    attemptSawBeforePrint = false;
+    attemptEnteredMedia = printMediaActive();
     document.body.classList.add("wl-printing");
     let returned = false;
     try {
       window.print();
       returned = true;
     } finally {
-      // Blocking browsers: print() returns after the dialog closes, so clear now.
-      // Browsers that return while the print preview is still open: keep the class
-      // until afterprint / leaving print media / closing the dialog clears it.
-      // Errors: always clear.
-      if (!returned || !syllabusPrintActive) endSyllabusPrint();
-      else setTimeout(() => { if (!window.matchMedia || !window.matchMedia("print").matches) endSyllabusPrint(); }, 0);
+      if (attemptId !== activePrintId) {
+        // Superseded while print() ran (e.g. dialog closed): leave the newer state alone.
+      } else if (!returned) {
+        endSyllabusPrint(attemptId); // window.print() threw
+      } else if (syllabusPrintActive) {
+        // Blocking browsers return after the dialog closes (afterprint already cleared it).
+        // Otherwise keep wl-printing until this attempt's lifecycle ends or its fallback fires.
+        startAttemptWatch(attemptId);
+      }
     }
   }
-  window.addEventListener("afterprint", endSyllabusPrint);
+  window.addEventListener("beforeprint", () => {
+    if (!syllabusPrintActive) return;
+    attemptSawBeforePrint = true;
+    if (printMediaActive()) attemptEnteredMedia = true;
+  });
+  window.addEventListener("afterprint", () => {
+    if (!syllabusPrintActive) return;
+    // A repeated attempt can start while the previous attempt's preview is still open and before
+    // its rendering began; that earlier attempt's late afterprint must not cancel the new one.
+    // Once the new attempt has seen its own beforeprint, afterprint belongs to it.
+    if (activePrintId > 1 && !attemptSawBeforePrint && !attemptEnteredMedia) return;
+    endSyllabusPrint(activePrintId);
+  });
   if (window.matchMedia) {
     const printMedia = window.matchMedia("print");
-    const onPrintChange = event => { if (!event.matches) endSyllabusPrint(); };
+    const onPrintChange = event => {
+      if (!syllabusPrintActive) return;
+      if (event.matches) { attemptEnteredMedia = true; return; }
+      // Leaving print media ends the attempt only if this attempt actually entered it.
+      if (attemptEnteredMedia) endSyllabusPrint(activePrintId);
+    };
     if (printMedia.addEventListener) printMedia.addEventListener("change", onPrintChange);
     else if (printMedia.addListener) printMedia.addListener(onPrintChange);
   }
-  syllabusDlg.addEventListener("close", () => { endSyllabusPrint(); restoreFocus(); });
-  syllabusDlg.addEventListener("cancel", endSyllabusPrint);
+  // Dialog close / cancel (Escape) invalidate the active attempt so late callbacks are stale.
+  function endAndInvalidate() { activePrintId += 1; endSyllabusPrint(); }
+  syllabusDlg.addEventListener("close", () => { endAndInvalidate(); restoreFocus(); });
+  syllabusDlg.addEventListener("cancel", endAndInvalidate);
 
   async function checkHash() {
     const hash = location.hash;
@@ -285,11 +348,11 @@
       syllabusDlg.append(element("h3", "Extended Archive · standalone"));
       for (const item of m.standalone) syllabusDlg.append(filmEntry(item.film));
     }
-    endSyllabusPrint();
+    endAndInvalidate();
     try {
       openDialog(syllabusDlg);
     } catch (error) {
-      endSyllabusPrint();
+      endAndInvalidate();
       throw error;
     }
   });

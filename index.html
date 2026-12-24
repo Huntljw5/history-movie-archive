@@ -2,6 +2,7 @@
 <html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23fbf6ea' stroke='%239a7426' stroke-width='4'/%3E%3Ctext x='32' y='40' text-anchor='middle' font-family='Georgia,serif' font-weight='700' font-size='24' fill='%239a7426'%3EHW%3C/text%3E%3C/svg%3E">
 <title>The History &amp; War Movie Guide — 270 Paired Films &amp; 225 Extended Archive Titles</title>
@@ -296,21 +297,53 @@ html[data-theme="dark"] .dl-card[data-dl="progressive"],html[data-theme="dark"] 
       var s = location.search || '';
       if ((m = /^\?view=([a-z]+)$/.exec(s)) && VIEWS.indexOf(m[1]) !== -1) return base + '?view=' + m[1];
       return base;
+    },
+    // Referrer privacy (Dot PR #89): GoatCounter sends document.referrer as r=.
+    // Same-origin referrers keep only origin + pathname; cross-origin referrers keep only
+    // the origin. Query strings and fragments are never reported; parse errors give ''.
+    referrer: function(r) {
+      try {
+        if (!r || typeof URL !== 'function') return '';
+        var u = new URL(String(r));
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+        if (u.origin === location.origin) return u.origin + (u.pathname || '/');
+        return u.origin;
+      } catch (e) { return ''; }
     }
   };
     // GoatCounter also sends location.search verbatim as q=, so drop any query string
-    // that is not exactly ?view=<allowed view> before count.js runs (it is async and
-    // counts on DOMContentLoaded). The hash is preserved for in-app routing.
+    // that is not exactly ?view=<allowed view> before count.js runs. The hash is preserved
+    // for in-app routing. Fail closed (Dot PR #89): count.js is injected only after
+    // location.search is VERIFIED clean; if history.replaceState is missing, throws, or
+    // leaves a dirty query, analytics is suppressed entirely (no count.js load, no count).
     (function() {
+      function searchIsClean() {
+        try {
+          var s = location.search || '';
+          return !s || /^\?view=(pairs|collections|films|timeline|books|extended)$/.test(s);
+        } catch (e) { return false; }
+      }
+      var ok = false;
       try {
-        var s = location.search || '';
-        if (s && !/^\?view=(pairs|collections|films|timeline|books|extended)$/.test(s) && window.history && history.replaceState)
-          history.replaceState(history.state, '', location.pathname + (location.hash || ''));
+        if (!searchIsClean()) {
+          if (window.history && typeof history.replaceState === 'function')
+            history.replaceState(history.state, '', location.pathname + (location.hash || ''));
+        }
+        ok = searchIsClean();
+      } catch (e) { ok = false; }
+      if (!ok) {
+        try { window.goatcounter.no_onload = true; window.goatcounter.no_events = true; } catch (e) {}
+        return;
+      }
+      try {
+        var gc = document.createElement('script');
+        gc.async = true;
+        gc.setAttribute('data-goatcounter', 'https://historymoviearchive.goatcounter.com/count');
+        gc.src = '//gc.zgo.at/count.js';
+        (document.head || document.documentElement).appendChild(gc);
       } catch (e) {}
     })();
 </script>
-<script data-goatcounter="https://historymoviearchive.goatcounter.com/count"
-        async src="//gc.zgo.at/count.js"></script>
 </head>
 <body>
 <header class="mast">
