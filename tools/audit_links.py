@@ -10,7 +10,9 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import socket
+import tempfile
 import ssl
 import sys
 from urllib.parse import parse_qsl, quote, urljoin, urlsplit
@@ -29,6 +31,12 @@ AMAZON_HOSTS = {
     "amazon.sg", "amazon.ae", "amazon.sa", "amazon.com.tr", "amazon.eg",
 }
 AMAZON_SHORT_HOSTS = {"amzn.to", "amzn.com", "a.co"}
+YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be"}
+YOUTUBE_VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+# Poster paths must name an image file inside the site's poster directory.
+POSTER_DIR = "posters"
+POSTER_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+PLACEHOLDER_TAG = "yourtag-20"
 
 
 def amazon_store_host(host):
@@ -68,12 +76,88 @@ def parse_url(url):
                 or any(ord(c) <= 32 or ord(c) == 127 for c in url)):
             raise ValueError("expected an absolute HTTP(S) URL without credentials or whitespace")
         host = parsed.hostname.encode("idna").decode("ascii").lower().rstrip(".")
-        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        # parsed.port is None when no port is given; an explicit :0 must not fall back to the default.
+        explicit_port = parsed.port
+        if explicit_port is None and parsed.netloc.rpartition("@")[2].endswith(":"):
+            raise ValueError("empty port")
+        port = (443 if parsed.scheme.lower() == "https" else 80) if explicit_port is None else explicit_port
         if not host or not 1 <= port <= 65535:
             raise ValueError("invalid host or port")
         return parsed, host, port
     except (ValueError, UnicodeError) as exc:
         raise ValueError(f"invalid URL: {exc}") from exc
+
+
+def syntax_problem(url, trailer=False):
+    """Local-only URL syntax check used in both offline and online modes.
+
+    Returns None when the URL is syntactically acceptable, otherwise a reason.
+    A syntactically valid URL is not thereby verified as reachable or live.
+    """
+    try:
+        parsed, host, _ = parse_url(url)
+    except ValueError as exc:
+        return str(exc)
+    if trailer:
+        if host not in YOUTUBE_HOSTS:
+            return "trailer is not a YouTube URL"
+        video_ids = [value for key, value in parse_qsl(parsed.query, keep_blank_values=True) if key == "v"]
+        parts = [part for part in parsed.path.split("/") if part]
+        if host in {"youtu.be", "www.youtu.be"}:
+            shaped = len(parts) == 1 and not video_ids
+            video_id = parts[0] if shaped else ""
+        elif parsed.path.rstrip("/") == "/watch":
+            shaped = len(video_ids) == 1
+            video_id = video_ids[0] if shaped else ""
+        elif len(parts) == 2 and parts[0] in {"embed", "shorts", "v"}:
+            shaped = not video_ids
+            video_id = parts[1]
+        else:
+            shaped, video_id = False, ""
+        if not shaped or not YOUTUBE_VIDEO_ID.fullmatch(video_id):
+            return "trailer is not a recognized YouTube video URL"
+    return None
+
+
+def check_poster(root, poster):
+    """Validate a poster_local value. Returns (classification, detail)."""
+    if poster is None:
+        return "missing_poster", "poster_local is missing"
+    if not isinstance(poster, str):
+        raise ValueError("poster_local must be a string")
+    if not poster.strip():
+        return "missing_poster", "poster_local is empty"
+    if "\\" in poster or poster.startswith("/") or Path(poster).is_absolute():
+        return "missing_poster", "poster path must be a relative path inside the repository"
+    parts = poster.split("/")
+    if ".." in parts:
+        return "missing_poster", "poster path escapes the repository"
+    if len(parts) < 2 or parts[0] != POSTER_DIR or any(part in ("", ".") for part in parts):
+        return "invalid_poster", f"poster path is not inside the {POSTER_DIR}/ directory"
+    if Path(poster).suffix.lower() not in POSTER_EXTENSIONS:
+        return "invalid_poster", "poster path is not an image file (" + ", ".join(sorted(POSTER_EXTENSIONS)) + ")"
+    root_resolved = root.resolve()
+    poster_root = (root_resolved / POSTER_DIR).resolve()
+    resolved = (root / poster).resolve()
+    if (not poster_root.is_relative_to(root_resolved) or not resolved.is_relative_to(poster_root)
+            or not resolved.is_relative_to(root_resolved)):
+        return "missing_poster", "poster path resolves outside the poster directory"
+    if not resolved.is_file():
+        return "missing_poster", "poster file is missing"
+    if not is_image_file(resolved):
+        return "invalid_poster", "poster file is not a recognized image"
+    return "ok", "poster exists"
+
+
+def is_image_file(path):
+    try:
+        with path.open("rb") as stream:
+            head = stream.read(12)
+    except OSError:
+        return False
+    return (head.startswith(b"\xff\xd8\xff") or head.startswith(b"\x89PNG\r\n\x1a\n")
+            or head[:6] in (b"GIF87a", b"GIF89a")
+            or (head[:4] == b"RIFF" and head[8:12] == b"WEBP"))
 
 
 def public_addresses(host, port, resolver=socket.getaddrinfo):
@@ -136,8 +220,10 @@ def check_network(url, trailer=False, transport=request, resolver=socket.getaddr
         _, original_host, _ = parse_url(url)
         if amazon_store_host(original_host):
             return "skipped", None, None, "Amazon store URLs are never fetched"
-        if trailer and original_host not in {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be"}:
-            return "malformed", None, None, "trailer is not a YouTube URL"
+        if trailer:
+            problem = syntax_problem(url, trailer=True)
+            if problem:
+                return "malformed", None, None, problem
         current = ("https://www.youtube.com/oembed?url=" + quote(url, safe="") + "&format=json") if trailer else url
         expected = None
         seen = set()
@@ -163,8 +249,11 @@ def check_network(url, trailer=False, transport=request, resolver=socket.getaddr
                 current = urljoin(current, location)
                 redirected = True
                 continue
-            if trailer and status in (400, 401, 403, 404):
-                return "dead_404_410", current, status, "YouTube trailer unavailable, private, or removed"
+            if trailer and status == 404:
+                return "dead_404_410", current, status, "YouTube oEmbed reports the trailer as not found"
+            if trailer and status in (400, 401, 403):
+                return ("unknown_or_blocked", current, status,
+                        "YouTube oEmbed returned an invalid-request or access/policy response; trailer availability unverified")
             if status in (404, 410):
                 return "dead_404_410", current, status, "HTTP resource not found or gone"
             if status in (401, 403, 429):
@@ -195,7 +284,7 @@ def affiliate(url, strict):
             return "FAIL", "affiliate_retired", "retired affiliate tag"
         if len(tags) != 1:
             return "WARNING", "affiliate_drift", "expected exactly one tag parameter"
-        if tags[0] == "YOURTAG-20":
+        if tags[0].lower() == PLACEHOLDER_TAG:
             return ("FAIL" if strict else "KNOWN EXCEPTION"), "affiliate_placeholder", "KNOWN EXCEPTION [affiliate-placeholder]: unresolved owner decision"
         return "WARNING", "affiliate_drift", "unexpected affiliate tag"
     except ValueError as exc:
@@ -214,14 +303,12 @@ def audit(root, catalogs, offline=False, strict=False, transport=request, resolv
         for record in records:
             film_id = record.get("film_id", "")
             poster = record.get("poster_local")
-            if poster:
-                if not isinstance(poster, str):
-                    raise ValueError(f"{source}: poster_local must be a string")
-                path = (root / poster).resolve()
-                missing = not path.is_relative_to(root.resolve()) or not path.is_file()
-                findings.append(finding("FAIL" if missing else "INFO", source, film_id, "poster_local", poster,
-                                        "missing_poster" if missing else "ok",
-                                        "poster missing or outside repository" if missing else "poster exists"))
+            try:
+                classification, detail = check_poster(root, poster)
+            except ValueError as exc:
+                raise ValueError(f"{source}: {exc}") from exc
+            findings.append(finding("INFO" if classification == "ok" else "FAIL", source, film_id, "poster_local",
+                                    poster if isinstance(poster, str) else "", classification, detail))
             for field in ("book_amazon_url", "amazon_bluray_url"):
                 url = record.get(field)
                 if url:
@@ -243,12 +330,17 @@ def audit(root, catalogs, offline=False, strict=False, transport=request, resolv
             if trailer:
                 urls.append(("trailer_url", trailer))
             for field, url in urls:
-                if offline:
-                    classification, final, code, detail = "skipped", None, None, "offline mode"
+                problem = syntax_problem(url, field == "trailer_url")
+                if problem:
+                    classification, final, code, detail = "malformed", None, None, problem
+                elif offline and amazon_store_host(parse_url(url)[1]):
+                    classification, final, code, detail = "skipped", None, None, "Amazon store URLs are never fetched"
+                elif offline:
+                    classification, final, code, detail = "skipped", None, None, "offline mode: syntax ok, network check omitted (not verified)"
                 else:
                     classification, final, code, detail = check_network(url, field == "trailer_url", transport, resolver)
                 severity = ("FAIL" if classification in ("dead_404_410", "redirect_cross_domain") else
-                            "WARNING" if classification in ("blocked", "transient", "malformed") else "INFO")
+                            "WARNING" if classification in ("blocked", "transient", "malformed", "unknown_or_blocked") else "INFO")
                 findings.append(finding(severity, source, film_id, field, url, classification, detail, final, code))
     return sorted(findings, key=lambda x: (SEVERITIES.index(x["severity"]), x["source_file"], x["film_id"], x["field"], x["url"]))
 
@@ -292,15 +384,30 @@ def write_reports(output_dir, root, inputs, contents):
             if any(os.path.samefile(path, input_path) for input_path in inputs):
                 raise ValueError(f"output aliases input: {path}")
     output_dir.mkdir(parents=True, exist_ok=True)
-    for path, content in zip(paths, contents):
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
-        stat = os.fstat(fd)
-        if stat.st_nlink != 1 or any((stat.st_dev, stat.st_ino) == (p.stat().st_dev, p.stat().st_ino) for p in inputs):
-            os.close(fd)
-            raise ValueError(f"unsafe output file: {path}")
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-            stream.write(content)
-            stream.truncate()
+    # Write every report to a temporary file beside its target first, then swap
+    # each one into place with os.replace, so a failed write never leaves a
+    # truncated or partially written report behind.
+    staged = []
+    try:
+        for path, content in zip(paths, contents):
+            fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=output_dir)
+            staged.append((Path(temporary), path))
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(temporary, 0o644)
+        for temporary, path in staged:
+            # Re-check the destination right before replacing it.
+            if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_nlink != 1)):
+                raise ValueError(f"unsafe output path: {path}")
+            os.replace(temporary, path)
+    finally:
+        for temporary, _ in staged:
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def main(argv=None):
