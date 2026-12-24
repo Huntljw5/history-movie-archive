@@ -335,11 +335,13 @@ def check_network(url, trailer=False, transport=request, resolver=socket.getaddr
 def affiliate(url, strict):
     try:
         parsed, host, _ = parse_url(url)
-        if not amazon_store_host(host):
-            return "WARNING", "malformed", "affiliate URL is not on a recognized Amazon host"
         tags = [value for key, value in parse_qsl(parsed.query, keep_blank_values=True) if key.lower() == "tag"]
+        # A retired tag is a FAIL wherever it appears, so check it before the
+        # non-Amazon-host warning, which would otherwise mask it.
         if any(tag.lower() == "happyhousew0c-20" for tag in tags):
             return "FAIL", "affiliate_retired", "retired affiliate tag"
+        if not amazon_store_host(host):
+            return "WARNING", "malformed", "affiliate URL is not on a recognized Amazon host"
         if len(tags) != 1:
             return "WARNING", "affiliate_drift", "expected exactly one tag parameter"
         if tags[0].lower() == PLACEHOLDER_TAG:
@@ -489,7 +491,8 @@ def main(argv=None):
         findings = audit(ROOT, catalogs, args.offline, args.strict_affiliate)
         write_reports(args.output_dir, ROOT, inputs, reports(findings, args.checked_at))
         return int(any(x["severity"] == "FAIL" for x in findings))
-    except (OSError, ValueError, UnicodeError) as exc:
+    except (OSError, ValueError, UnicodeError, RuntimeError) as exc:
+        # Python 3.12's Path.resolve() raises RuntimeError for a symlink loop.
         print(f"audit error: {exc}", file=sys.stderr)
         return 2
 

@@ -113,10 +113,10 @@ def test_redirect_rechecks_ip_and_amazon_never_fetched():
 
     def same_domain_transport(url, *args):
         calls.append(url)
-        return 302, {"location": "https://internal.example.com/"}, b""
+        return 302, {"location": "https://www.example.com/"}, b""
 
     def same_domain_resolver(host, port, **kwargs):
-        ip = "10.0.0.1" if host == "internal.example.com" else "8.8.8.8"
+        ip = "10.0.0.1" if host == "www.example.com" else "8.8.8.8"
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
 
     # A same-domain redirect target is still resolved and its private IP rejected.
@@ -770,3 +770,89 @@ def test_network_results_cached_per_url_and_mode(tmp_path):
     assert sum(1 for f in findings if f["url"] == shared) == 4
     assert sum(1 for f in findings if f["field"] == "trailer_url") == 2
     assert len(calls) == 2
+
+
+# --- Copilot Round-2 regression coverage ---
+
+import ctypes.util
+import subprocess
+import sys
+
+
+def exact_host_fallback(monkeypatch):
+    """Simulate a system without libpsl, where registrable domains fall back to exact hosts."""
+    original = ctypes.util.find_library
+    monkeypatch.setattr(ctypes.util, "find_library", lambda name: None if name == "psl" else original(name))
+    auditor.registrable_domain.cache_clear()
+
+
+def test_same_domain_redirect_private_ip_rejected_without_libpsl(monkeypatch):
+    exact_host_fallback(monkeypatch)
+    try:
+        assert auditor.registrable_domain("www.example.com") == auditor.registrable_domain("example.com")
+        calls = []
+
+        def transport(url, *args):
+            calls.append(url)
+            return 302, {"location": "https://www.example.com/"}, b""
+
+        def resolver(host, port, **kwargs):
+            ip = "10.0.0.1" if host == "www.example.com" else "8.8.8.8"
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+        assert auditor.check_network("https://example.com", transport=transport, resolver=resolver)[0] == "malformed"
+        assert len(calls) == 1
+        # The original same-domain test must also pass on the fallback.
+        test_redirect_rechecks_ip_and_amazon_never_fetched()
+    finally:
+        monkeypatch.undo()
+        auditor.registrable_domain.cache_clear()
+
+
+@pytest.mark.parametrize("host", ["notamazon.com", "amazon.com.evil.test", "fakeamzn.to", "example.org"])
+@pytest.mark.parametrize("tag", ["happyhousew0c-20", "HaPpYhOuSeW0C-20", "%68appyhousew0c-20",
+                                 "YOURTAG-20&tag=happyhousew0c-20"])
+def test_retired_tag_on_non_amazon_host_is_fail(host, tag):
+    assert auditor.affiliate(f"https://{host}/?tag={tag}", False) == ("FAIL", "affiliate_retired", "retired affiliate tag")
+    assert auditor.affiliate(f"https://{host}/?tag={tag}", True)[0] == "FAIL"
+
+
+def test_non_amazon_host_without_retired_tag_still_warns():
+    assert auditor.affiliate("https://notamazon.com/?tag=YOURTAG-20", False)[:2] == ("WARNING", "malformed")
+    assert auditor.affiliate("https://notamazon.com/", False)[:2] == ("WARNING", "malformed")
+
+
+def test_offline_audit_fails_on_retired_tag_on_non_amazon_host(tmp_path, monkeypatch):
+    monkeypatch.setattr(auditor, "ROOT", tmp_path)
+    (tmp_path / "posters").mkdir()
+    (tmp_path / "posters" / "a.jpg").write_bytes(b"\xff\xd8\xff\xe0poster")
+    (tmp_path / "extended_archive.json").write_text(json.dumps({"titles": []}))
+    (tmp_path / "data.json").write_text(json.dumps({"films": [
+        {"film_id": "a", "poster_local": "posters/a.jpg",
+         "book_amazon_url": "https://notamazon.com/?tag=happyhousew0c-20"}]}))
+    out = tmp_path / "out"
+    assert auditor.main(["--offline", "--output-dir", str(out)]) == 1
+    payload = json.loads((out / "audit-links.json").read_text())
+    assert any(f["classification"] == "affiliate_retired" and f["severity"] == "FAIL" for f in payload["findings"])
+
+
+def make_symlink_loop(tmp_path):
+    (tmp_path / "loop_a").symlink_to(tmp_path / "loop_b")
+    (tmp_path / "loop_b").symlink_to(tmp_path / "loop_a")
+    return tmp_path / "loop_a" / "out"
+
+
+def test_symlink_loop_output_dir_exits_2(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(auditor, "ROOT", tmp_path)
+    (tmp_path / "data.json").write_text(json.dumps({"films": []}))
+    (tmp_path / "extended_archive.json").write_text(json.dumps({"titles": []}))
+    (tmp_path / "posters").mkdir()
+    assert auditor.main(["--offline", "--output-dir", str(make_symlink_loop(tmp_path))]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("audit error:") and "Traceback" not in err
+    # Same behaviour through the real command line on whichever Python runs the tests.
+    script = Path(auditor.__file__).resolve()
+    result = subprocess.run([sys.executable, str(script), "--offline", "--output-dir",
+                             str(tmp_path / "loop_b" / "out")], capture_output=True, text=True)
+    assert result.returncode == 2
+    assert "Traceback" not in result.stderr and result.stderr.startswith("audit error:")
