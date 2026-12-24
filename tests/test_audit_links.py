@@ -106,10 +106,25 @@ def test_redirect_rechecks_ip_and_amazon_never_fetched():
         calls.append(url)
         return 302, {"location": "http://evil.test/"}, b""
 
-    assert auditor.check_network("https://example.com", transport=transport, resolver=resolver)[0] == "malformed"
+    # evil.test is a different registrable domain, so the redirect is reported as
+    # cross-domain before the target is resolved; the target is never contacted.
+    assert auditor.check_network("https://example.com", transport=transport, resolver=resolver)[0] == "redirect_cross_domain"
     assert len(calls) == 1
+
+    def same_domain_transport(url, *args):
+        calls.append(url)
+        return 302, {"location": "https://internal.example.com/"}, b""
+
+    def same_domain_resolver(host, port, **kwargs):
+        ip = "10.0.0.1" if host == "internal.example.com" else "8.8.8.8"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    # A same-domain redirect target is still resolved and its private IP rejected.
+    assert auditor.check_network("https://example.com", transport=same_domain_transport,
+                                 resolver=same_domain_resolver)[0] == "malformed"
+    assert len(calls) == 2
     assert auditor.check_network("https://www.amazon.com/dp/x", transport=transport, resolver=resolver)[0] == "skipped"
-    assert len(calls) == 1
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("host", ["amazon.com", "www.amazon.com", "smile.amazon.com", "amzn.to", "a.co"])
@@ -472,3 +487,286 @@ def test_cli_offline_malformed_url_is_reported(tmp_path, monkeypatch):
     assert auditor.main(["--offline", "--output-dir", str(tmp_path / "out")]) == 0
     payload = json.loads((tmp_path / "out" / "audit-links.json").read_text())
     assert [f["classification"] for f in payload["findings"] if f["field"] == "accuracy_source"] == ["malformed"]
+
+
+# --- Regression tests for the Copilot spot-check review (review 6491138788) ---
+
+import http.server
+import threading
+import time
+
+
+class _StallingHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path.startswith("/404"):
+            self.send_response(404)
+        elif self.path.startswith("/410"):
+            self.send_response(410)
+        elif self.path.startswith("/302"):
+            self.send_response(302)
+            self.send_header("Location", "/ok")
+        else:
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+            return
+        self.send_header("Content-Length", "100")
+        self.end_headers()
+        self.wfile.flush()
+        time.sleep(3)  # stall the body well past the client timeout
+
+
+@pytest.fixture
+def stalling_server(monkeypatch):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _StallingHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setattr(auditor, "TIMEOUT", 0.5)
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("path,status", [("/404", 404), ("/410", 410), ("/302", 302)])
+def test_transport_keeps_status_when_error_or_redirect_body_stalls(stalling_server, path, status):
+    port = stalling_server
+    result = auditor.request(f"http://127.0.0.1:{port}{path}", "127.0.0.1", port, ["127.0.0.1"])
+    assert result[0] == status
+    if status == 302:
+        assert result[1]["location"] == "/ok"
+
+
+def test_transport_still_reads_success_bodies(stalling_server):
+    port = stalling_server
+    status, _, body = auditor.request(f"http://127.0.0.1:{port}/ok", "127.0.0.1", port, ["127.0.0.1"])
+    assert (status, body) == (200, b"ok")
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_dead_status_with_stalled_body_is_fail_and_exit_1(tmp_path, monkeypatch, stalling_server, status):
+    port = stalling_server
+    real_request = auditor.request
+
+    def local_transport(url, host, port_, addresses):
+        return real_request(f"http://127.0.0.1:{port}/{status}", "127.0.0.1", port, ["127.0.0.1"])
+
+    monkeypatch.setattr(auditor, "ROOT", tmp_path)
+    real_audit = auditor.audit
+    # audit() binds its default transport/resolver at definition, so inject them here.
+    monkeypatch.setattr(auditor, "audit", lambda *a, **k: real_audit(
+        *a, **{**k, "transport": local_transport, "resolver": public_resolver}))
+    (tmp_path / "posters").mkdir()
+    (tmp_path / "posters" / "a.jpg").write_bytes(b"\xff\xd8\xff\xe0poster")
+    (tmp_path / "data.json").write_text(json.dumps({"films": [
+        {"film_id": "a", "poster_local": "posters/a.jpg", "accuracy_source": "https://example.com/gone"}]}))
+    (tmp_path / "extended_archive.json").write_text(json.dumps({"titles": []}))
+    out = tmp_path / "out"
+    assert auditor.main(["--output-dir", str(out)]) == 1
+    report = json.loads((out / "audit-links.json").read_text())
+    item = [f for f in report["findings"] if f["field"] == "accuracy_source"][0]
+    assert (item["classification"], item["severity"], item["status_code"]) == ("dead_404_410", "FAIL", status)
+
+
+def test_redirect_with_stalled_body_is_followed(stalling_server):
+    port = stalling_server
+    real_request = auditor.request
+
+    def transport(url, host, port_, addresses):
+        path = "/302" if url.endswith("/start") else "/ok"
+        return real_request(f"http://127.0.0.1:{port}{path}", "127.0.0.1", port, ["127.0.0.1"])
+
+    assert auditor.check_network("https://example.com/start", transport=transport,
+                                 resolver=public_resolver)[0] == "redirect_same_domain"
+
+
+def test_transport_tries_every_validated_address(monkeypatch):
+    attempts = []
+
+    class FakeConnection:
+        def __init__(self, host, port, **kwargs):
+            self.host = host
+
+        def request(self, *args, **kwargs):
+            self._create_connection(None, 1)
+
+        def getresponse(self):
+            raise AssertionError("unreachable")
+
+        def close(self):
+            pass
+
+    def fake_create_connection(address, timeout, source_address=None):
+        attempts.append(address[0])
+        raise ConnectionRefusedError()
+
+    monkeypatch.setattr(auditor.http.client, "HTTPConnection", FakeConnection)
+    monkeypatch.setattr(auditor.socket, "create_connection", fake_create_connection)
+    with pytest.raises(ConnectionRefusedError):
+        auditor.request("http://example.com/", "example.com", 80, ["2606:4700::1", "8.8.4.4"])
+    assert attempts == ["2606:4700::1", "8.8.4.4"]
+
+
+def test_transport_falls_back_to_reachable_address(monkeypatch):
+    attempts = []
+
+    class FakeResponse:
+        status = 200
+
+        def getheaders(self):
+            return []
+
+        def read(self, n):
+            return b"ok"
+
+    class FakeConnection:
+        def __init__(self, host, port, **kwargs):
+            self._create_connection = None
+
+        def request(self, *args, **kwargs):
+            self._create_connection(None, 1)
+
+        def getresponse(self):
+            return FakeResponse()
+
+        def close(self):
+            pass
+
+    def fake_create_connection(address, timeout, source_address=None):
+        attempts.append(address[0])
+        if ":" in address[0]:
+            raise OSError("network unreachable")
+        return object()
+
+    monkeypatch.setattr(auditor.http.client, "HTTPConnection", FakeConnection)
+    monkeypatch.setattr(auditor.socket, "create_connection", fake_create_connection)
+    assert auditor.request("http://example.com/", "example.com", 80, ["2606:4700::1", "8.8.4.4"])[0] == 200
+    assert attempts == ["2606:4700::1", "8.8.4.4"]
+
+
+def test_cross_domain_redirect_reported_when_target_dns_fails():
+    def transport(*args):
+        return 302, {"location": "https://nx-unrelated.invalid/"}, b""
+
+    resolved = []
+
+    def resolver(host, port, **kwargs):
+        resolved.append(host)
+        if host == "nx-unrelated.invalid":
+            raise socket.gaierror("nxdomain")
+        return public_resolver(host, port)
+
+    result = auditor.check_network("https://example.com/", transport=transport, resolver=resolver)
+    assert result[0] == "redirect_cross_domain"
+    assert "nx-unrelated.invalid" not in resolved
+
+
+def test_cross_domain_redirect_to_private_target_is_never_contacted():
+    calls = []
+
+    def transport(url, *args):
+        calls.append(url)
+        return 302, {"location": "http://169.254.169.254/"}, b""
+
+    def resolver(host, port, **kwargs):
+        if host == "169.254.169.254":
+            pytest.fail("cross-domain target resolved")
+        return public_resolver(host, port)
+
+    assert auditor.check_network("https://example.com/", transport=transport, resolver=resolver)[0] == "redirect_cross_domain"
+    assert calls == ["https://example.com/"]
+
+
+def test_same_domain_redirect_dns_failure_stays_transient():
+    def transport(*args):
+        return 302, {"location": "https://www.example.com/x"}, b""
+
+    def resolver(host, port, **kwargs):
+        if host == "www.example.com":
+            raise socket.gaierror()
+        return public_resolver(host, port)
+
+    assert auditor.check_network("https://example.com/", transport=transport, resolver=resolver)[0] == "transient"
+
+
+ARTICLE_WITH_WIDGET = (b'<html><head><title>Battle of Agincourt</title>'
+                       b'<script src="https://www.google.com/recaptcha/api.js"></script></head>'
+                       b'<body><h1>Agincourt</h1><form><div class="g-recaptcha" data-sitekey="x"></div></form>'
+                       + b"history " * 400 + b"</body></html>")
+
+
+def test_article_with_embedded_captcha_widget_is_ok():
+    assert auditor.check_network("https://example.com/a", transport=response(200, body=ARTICLE_WITH_WIDGET),
+                                 resolver=public_resolver)[0] == "ok"
+
+
+@pytest.mark.parametrize("body", [
+    b"<html><title>CAPTCHA</title></html>",
+    b"<p>Please complete the captcha to continue</p>",
+    b"<p>solve the reCAPTCHA</p>",
+    b"verify you are human",
+    b"checking your browser",
+    b"<title>Just a moment...</title><div id='cf-challenge'></div>",
+])
+def test_captcha_challenge_pages_are_blocked(body):
+    assert auditor.check_network("https://example.com/a", transport=response(200, body=body),
+                                 resolver=public_resolver)[0] == "blocked"
+
+
+TRAILER = "https://www.youtube.com/watch?v=abcdefghijk"
+VALID_OEMBED = b'{"type":"video","version":"1.0","title":"Trailer","html":"<iframe></iframe>","provider_name":"YouTube"}'
+
+
+def test_valid_oembed_video_payload_is_ok():
+    assert auditor.check_network(TRAILER, True, response(200, body=VALID_OEMBED), public_resolver)[0] == "ok"
+
+
+@pytest.mark.parametrize("body", [
+    b"{}", b'{"error":"x"}', b"<html>interstitial</html>", b"", b"[]", b'{"type":"rich","html":"<x>"}',
+    b'{"type":"video"}', b'{"type":"video","title":"  "}', b'{"type":"video","type":"video","title":"x"}',
+    b'{"type":"video","title":NaN}',
+])
+def test_invalid_oembed_success_payload_is_unverified_warning(body):
+    result = auditor.check_network(TRAILER, True, response(200, body=body), public_resolver)
+    assert result[0] == "unknown_or_blocked"
+    assert "unverified" in result[3]
+
+
+def test_invalid_oembed_payload_is_warning_in_audit(tmp_path):
+    make_posters(tmp_path)
+    findings = auditor.audit(tmp_path, [("data.json", [{"film_id": "a", "poster_local": "posters/a.jpg",
+                                                        "trailer_url": TRAILER}])],
+                             transport=response(200, body=b"{}"), resolver=public_resolver)
+    item = [f for f in findings if f["field"] == "trailer_url"][0]
+    assert (item["classification"], item["severity"]) == ("unknown_or_blocked", "WARNING")
+
+
+def test_non_trailer_json_pages_are_not_oembed_validated():
+    assert auditor.check_network("https://example.com/a.json", False, response(200, body=b"{}"),
+                                 public_resolver)[0] == "ok"
+
+
+def test_network_results_cached_per_url_and_mode(tmp_path):
+    make_posters(tmp_path)
+    calls = []
+
+    def transport(url, *args):
+        calls.append(url)
+        return 200, {}, VALID_OEMBED
+
+    shared = "https://example.com/time"
+    records = [{"film_id": "a", "poster_local": "posters/a.jpg", "accuracy_source": shared, "sources": [shared],
+                "trailer_url": TRAILER},
+               {"film_id": "b", "poster_local": "posters/a.jpg", "accuracy_source": shared, "sources": [shared],
+                "trailer_url": TRAILER}]
+    findings = auditor.audit(tmp_path, [("data.json", records)], transport=transport, resolver=public_resolver)
+    assert sum(1 for f in findings if f["url"] == shared) == 4
+    assert sum(1 for f in findings if f["field"] == "trailer_url") == 2
+    assert len(calls) == 2

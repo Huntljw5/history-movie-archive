@@ -40,7 +40,15 @@ Network classifications:
 - `unknown_or_blocked`: a YouTube oEmbed 400 (invalid request), 401, or 403
   (access or policy block) for a trailer. These responses do not prove the
   video is removed, so the trailer is reported as unverified, not dead.
+  A trailer oEmbed HTTP 200 response is `ok` only when its body is valid
+  oEmbed JSON describing a video (`type` of `video` with a non-empty `title`
+  or `html`); any other success payload (empty, `{}`, an error object, or an
+  HTML page) is `unknown_or_blocked`.
 - `blocked`: authorization, rate limiting, or a suspected bot wall.
+  A suspected bot wall is a challenge phrase (for example "verify you are
+  human" or "checking your browser"), a Cloudflare challenge marker, a
+  captcha prompt, or `captcha` in the page `<title>`. An ordinary page that
+  merely embeds a reCAPTCHA widget or script is not treated as blocked.
 - `transient`: server error, DNS failure, timeout, loop, or redirect limit.
 - `malformed`: invalid URL, unsupported scheme, unsafe destination, or
   unexpected HTTP response.
@@ -82,7 +90,15 @@ and every resolved IP must be public, including IPv4-mapped IPv6. Requests
 connect to a validated address rather than resolving again, use TLS hostname
 verification, have a timeout and response-size cap, and do not use proxy
 settings. Redirects are followed manually with a five-hop limit and repeat
-the URL and IP checks. On systems with libpsl, its public suffix list determines
+the URL and IP checks. Each validated address is tried in turn if a connection
+fails, keeping the original hostname for TLS and `Host`. Response bodies are
+read only for successful (2xx) responses; redirect and error statuses are
+classified from the status and headers, so a stalled body cannot hide a
+404/410 or a redirect. A redirect to a different registrable domain is
+reported as `redirect_cross_domain` before the target is resolved, even if
+that target's DNS lookup would fail; the target is never contacted. Within
+one audit, each URL and trailer-check mode is requested once and the result
+is reused for every field that cites it. On systems with libpsl, its public suffix list determines
 registrable domains; without it the auditor conservatively compares exact
 hosts after removing `www.`, so other same-domain subdomains may be flagged.
 

@@ -200,19 +200,70 @@ def request(url, host, port, addresses):
     kwargs = {"timeout": TIMEOUT}
     if cls is http.client.HTTPSConnection:
         kwargs["context"] = ssl.create_default_context()
-    connection = cls(host, port, **kwargs)
-    # Connect to the validated address, but retain the original host for TLS and Host.
-    connection._create_connection = lambda _address, timeout, source_address=None: socket.create_connection(
-        (addresses[0], port), timeout, source_address)
     path = parsed.path or "/"
     if parsed.query:
         path += "?" + parsed.query
+    last_error = None
+    # Try every validated address in turn (for example when an IPv6 address is
+    # unreachable on an IPv4-only host), retaining the original host for TLS and Host.
+    for address in addresses:
+        connection = cls(host, port, **kwargs)
+        connection._create_connection = lambda _address, timeout, source_address=None, address=address: socket.create_connection(
+            (address, port), timeout, source_address)
+        received = False
+        try:
+            connection.request("GET", path, headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/json;q=0.9,*/*;q=0.1"})
+            response = connection.getresponse()
+            received = True
+            status = response.status
+            headers = dict((k.lower(), v) for k, v in response.getheaders())
+            # Bodies are only inspected for successful responses. Redirects and
+            # error statuses are decided from the status line and headers, so a
+            # stalled or truncated body must not discard an already-known status.
+            body = response.read(MAX_BODY) if 200 <= status < 300 else b""
+            return status, headers, body
+        except (OSError, http.client.HTTPException) as exc:
+            if received:
+                raise
+            last_error = exc
+        finally:
+            connection.close()
+    if last_error is not None:
+        raise last_error
+    raise OSError("host has no addresses")
+
+
+BOT_WALL_MARKERS = (b"verify you are human", b"checking your browser", b"access denied",
+                    b"are you a robot", b"cf-challenge", b"challenge-platform", b"cf-browser-verification")
+# Captcha words only count as a bot wall when they appear in the page title or a
+# visible challenge prompt; an ordinary article may embed a reCAPTCHA widget or script.
+CAPTCHA_PROMPT = re.compile(
+    rb"(?:complete|solve|enter|fill in|pass|verify)\s+(?:the\s+|this\s+)?(?:re)?captcha"
+    rb"|(?:re)?captcha\s+(?:challenge|verification|required|test)")
+TITLE = re.compile(rb"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+
+
+def looks_like_bot_wall(text):
+    if any(marker in text for marker in BOT_WALL_MARKERS):
+        return True
+    if CAPTCHA_PROMPT.search(text):
+        return True
+    match = TITLE.search(text)
+    return bool(match and b"captcha" in match.group(1))
+
+
+def oembed_problem(body):
+    """Return None for a valid oEmbed video response, otherwise a reason."""
     try:
-        connection.request("GET", path, headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/json;q=0.9,*/*;q=0.1"})
-        response = connection.getresponse()
-        return response.status, dict((k.lower(), v) for k, v in response.getheaders()), response.read(MAX_BODY)
-    finally:
-        connection.close()
+        payload = json.loads(body.decode("utf-8"), object_pairs_hook=pairs_no_duplicates,
+                             parse_constant=reject_constant)
+    except (ValueError, UnicodeError, RecursionError):
+        return "YouTube oEmbed returned HTTP success without valid JSON; trailer availability unverified"
+    if not isinstance(payload, dict) or payload.get("type") != "video":
+        return "YouTube oEmbed returned HTTP success without video metadata; trailer availability unverified"
+    if not any(isinstance(payload.get(key), str) and payload[key].strip() for key in ("html", "title")):
+        return "YouTube oEmbed returned HTTP success without video metadata; trailer availability unverified"
+    return None
 
 
 def check_network(url, trailer=False, transport=request, resolver=socket.getaddrinfo):
@@ -233,12 +284,15 @@ def check_network(url, trailer=False, transport=request, resolver=socket.getaddr
             if current in seen:
                 return "transient", current, None, "redirect loop"
             seen.add(current)
-            addresses = public_addresses(host, port, resolver)
+            # Compare domains before resolving, so a cross-domain redirect is
+            # reported even when the target's DNS lookup fails. The target is
+            # never contacted, so the IP guards are not needed for it.
             domain = registrable_domain(host)
             if expected is None:
                 expected = domain
             elif domain != expected:
                 return "redirect_cross_domain", current, None, "redirect left the expected registrable domain"
+            addresses = public_addresses(host, port, resolver)
             status, headers, body = transport(current, host, port, addresses)
             if status in (301, 302, 303, 307, 308):
                 location = headers.get("location")
@@ -265,8 +319,12 @@ def check_network(url, trailer=False, transport=request, resolver=socket.getaddr
             text = body.lower()
             if any(marker in text for marker in (b"this domain is for sale", b"buy this domain", b"domain parking", b"this domain has expired")):
                 return "redirect_cross_domain", current, status, "possible parked or sale domain"
-            if any(marker in text for marker in (b"captcha", b"verify you are human", b"checking your browser", b"access denied")):
+            if looks_like_bot_wall(text):
                 return "blocked", current, status, "possible bot wall"
+            if trailer:
+                problem = oembed_problem(body)
+                if problem:
+                    return "unknown_or_blocked", current, status, problem
             return ("redirect_same_domain" if redirected else "ok"), current, status, "HTTP response received"
     except ValueError as exc:
         return "malformed", locals().get("current", url), None, str(exc)
@@ -299,6 +357,10 @@ def finding(severity, source, film_id, field, url, classification, detail, final
 
 def audit(root, catalogs, offline=False, strict=False, transport=request, resolver=socket.getaddrinfo):
     findings = []
+    # Cache network results per audit by URL and trailer-check mode, so a URL
+    # cited by several films or fields is requested once. Every field still
+    # gets its own finding.
+    cache = {}
     for source, records in catalogs:
         for record in records:
             film_id = record.get("film_id", "")
@@ -338,7 +400,10 @@ def audit(root, catalogs, offline=False, strict=False, transport=request, resolv
                 elif offline:
                     classification, final, code, detail = "skipped", None, None, "offline mode: syntax ok, network check omitted (not verified)"
                 else:
-                    classification, final, code, detail = check_network(url, field == "trailer_url", transport, resolver)
+                    key = (url, field == "trailer_url")
+                    if key not in cache:
+                        cache[key] = check_network(url, field == "trailer_url", transport, resolver)
+                    classification, final, code, detail = cache[key]
                 severity = ("FAIL" if classification in ("dead_404_410", "redirect_cross_domain") else
                             "WARNING" if classification in ("blocked", "transient", "malformed", "unknown_or_blocked") else "INFO")
                 findings.append(finding(severity, source, film_id, field, url, classification, detail, final, code))
