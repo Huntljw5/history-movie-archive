@@ -49,12 +49,21 @@ test("C2. previously rejected P106-P109, P116-P119, P126-P129 keep attribution; 
   }
 });
 
-test("C3. UTM query is stripped and the canonical pair hash is still reported", async ({ page }) => {
+// C3 adapted in PR #20 Round 2 (was: "UTM query is stripped and the canonical pair hash is still
+// reported"). Dot review 003 asked for the privacy-preserving fail-closed rule instead of URL
+// rewriting: a noncanonical (UTM) query now SUPPRESSES analytics and the URL is left unchanged.
+// Same scenario and the same privacy guarantee (no UTM value is ever transmitted), plus an
+// explicit check that count.js is not injected. Canonical behaviour is covered by D-U1.
+test("C3. UTM query is left unchanged, analytics is suppressed, and the canonical pair hash is still computed", async ({ page }) => {
   await page.goto("/?utm_source=newsletter&utm_medium=email&utm_campaign=x#pair=P107");
-  expect(await page.evaluate(() => location.search)).toBe("");
+  expect(await page.evaluate(() => location.search)).toBe("?utm_source=newsletter&utm_medium=email&utm_campaign=x");
+  expect(await page.evaluate(() => location.hash)).toBe("#pair=P107");
+  expect(await page.evaluate(() => document.querySelectorAll('script[src*="count.js"], script[data-goatcounter]').length)).toBe(0);
+  expect(await page.evaluate(() => window.goatcounter.no_onload)).toBe(true);
   expect(await route(page)).toBe("/#pair=P107");
   await page.goto("/?utm_source=newsletter#pair=P126");
-  expect(await page.evaluate(() => location.search)).toBe("");
+  expect(await page.evaluate(() => location.search)).toBe("?utm_source=newsletter");
+  expect(await page.evaluate(() => document.querySelectorAll('script[src*="count.js"], script[data-goatcounter]').length)).toBe(0);
   expect(await route(page)).toBe("/#pair=P126");
 });
 

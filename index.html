@@ -311,25 +311,17 @@ html[data-theme="dark"] .dl-card[data-dl="progressive"],html[data-theme="dark"] 
       } catch (e) { return ''; }
     }
   };
-    // GoatCounter also sends location.search verbatim as q=, so drop any query string
-    // that is not exactly ?view=<allowed view> before count.js runs. The hash is preserved
-    // for in-app routing. Fail closed (Dot PR #89): count.js is injected only after
-    // location.search is VERIFIED clean; if history.replaceState is missing, throws, or
-    // leaves a dirty query, analytics is suppressed entirely (no count.js load, no count).
+    // GoatCounter also sends location.search verbatim as q=. Privacy-preserving fail-closed
+    // rule (Dot review 003, PR #20 Round 2): the URL is NEVER rewritten. Analytics (count.js)
+    // loads only when the query is empty or exactly ?view=<one of the six allowed views>.
+    // Any other query (UTM campaign parameters, mixed view+UTM, unknown or extra parameters)
+    // suppresses analytics entirely for that page load: no count.js load, no count, and no
+    // query value is transmitted. The address bar, campaign parameters and hash stay as-is.
     (function() {
-      function searchIsClean() {
-        try {
-          var s = location.search || '';
-          return !s || /^\?view=(pairs|collections|films|timeline|books|extended)$/.test(s);
-        } catch (e) { return false; }
-      }
       var ok = false;
       try {
-        if (!searchIsClean()) {
-          if (window.history && typeof history.replaceState === 'function')
-            history.replaceState(history.state, '', location.pathname + (location.hash || ''));
-        }
-        ok = searchIsClean();
+        var s = location.search || '';
+        ok = !s || /^\?view=(pairs|collections|films|timeline|books|extended)$/.test(s);
       } catch (e) { ok = false; }
       if (!ok) {
         try { window.goatcounter.no_onload = true; window.goatcounter.no_events = true; } catch (e) {}

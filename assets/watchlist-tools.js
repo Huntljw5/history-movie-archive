@@ -118,21 +118,59 @@
   // that ends without its afterprint (fallback timeout, leaving print media, dialog
   // close/cancel) keeps its entry as "ended", so a later stale afterprint for it settles
   // that old entry instead of ending a newer attempt.
-  const printCalls = []; // {attemptId, state: null | "ended" | "afterprint", endedAt}
+  // PR #20 Round 2: entries also record lifecycle signals (created time, superseded, print media
+  // entered/left) so an abandoned attempt cannot capture an immediate retry's completion (R2-B)
+  // and so the list stays bounded (pruning + PRINT_CALLS_MAX hard cap).
+  const PRINT_CALLS_MAX = 8; // hard cap on tracked print() calls (bounded bookkeeping)
+  const printCalls = []; // {attemptId, state: null | "ended" | "afterprint", endedAt, at, superseded, entered, left}
   function settleCallWithoutAfterprint(attemptId) {
     for (const c of printCalls) {
       if (c.attemptId === attemptId && !c.state) { c.state = "ended"; c.endedAt = Date.now(); return; }
     }
   }
+  function isActiveCall(c) { return syllabusPrintActive && c.attemptId === activePrintId; }
+  function ownCall() { return printCalls.find(isActiveCall); }
+  function markOwnEntered() { const c = ownCall(); if (c && !c.left) c.entered = true; }
+  function markOwnLeft() { const c = ownCall(); if (c && c.entered) c.left = true; }
+  // The active attempt finished rendering: print media it entered has been left.
+  function activeAttemptLeftMedia() {
+    return syllabusPrintActive && attemptEnteredMedia && !printMediaActive();
+  }
+  // Bounded bookkeeping: drop calls that can no longer own a later afterprint, then cap.
+  function prunePrintCalls() {
+    const now = Date.now();
+    for (let i = printCalls.length - 1; i >= 0; i--) {
+      const c = printCalls[i];
+      if (isActiveCall(c)) continue;
+      const newer = printCalls.slice(i + 1);
+      let drop = false;
+      if (c.state === "afterprint") drop = true;                 // finished business
+      else if (c.superseded && c.state !== "ended" && !c.sawBefore && !c.entered && newer.some(n => n.sawBefore || n.entered)) drop = true;
+      else if (c.state === "ended" && now - c.endedAt > STALE_AFTERPRINT_WINDOW_MS) drop = true;
+      else if (c.superseded && now - c.at > STALE_AFTERPRINT_WINDOW_MS) drop = true;
+      if (drop) printCalls.splice(i, 1);
+    }
+    while (printCalls.length > PRINT_CALLS_MAX) {
+      let idx = printCalls.findIndex(c => !isActiveCall(c));
+      if (idx < 0) idx = 0;
+      printCalls.splice(idx, 1);
+    }
+  }
   // Ends the active attempt. With an attemptId, a stale callback from an earlier attempt is ignored.
-  function endSyllabusPrint(attemptId, viaAfterprint) {
+  // endReason "media": the attempt entered print media and then left it (it finished rendering).
+  function endSyllabusPrint(attemptId, viaAfterprint, endReason) {
     if (typeof attemptId === "number" && attemptId !== activePrintId) return;
-    if (!viaAfterprint && syllabusPrintActive) settleCallWithoutAfterprint(activePrintId);
+    if (!viaAfterprint && syllabusPrintActive) {
+      if (endReason === "media") markOwnLeft();
+      settleCallWithoutAfterprint(activePrintId);
+    }
+    if (viaAfterprint) { const c = ownCall(); if (c) c.state = "afterprint"; }
     clearAttemptTimer();
     syllabusPrintActive = false;
     attemptSawBeforePrint = false;
     attemptEnteredMedia = false;
     document.body.classList.remove("wl-printing");
+    prunePrintCalls();
   }
   // Polls this attempt's print-media state (matchMedia change events can be delivered late or
   // coalesced, so the state is read directly). Marks media entry, ends the attempt once media
@@ -142,15 +180,21 @@
     const startedAt = Date.now();
     attemptTimer = setInterval(() => {
       if (attemptId !== activePrintId || !syllabusPrintActive) { clearAttemptTimer(); return; } // stale attempt
-      if (printMediaActive()) { attemptEnteredMedia = true; return; }
-      if (attemptEnteredMedia) { endSyllabusPrint(attemptId); return; } // entered print media, now left it
-      if (Date.now() - startedAt >= PRINT_START_GRACE_MS) endSyllabusPrint(attemptId); // rendering never started
+      if (printMediaActive()) { attemptEnteredMedia = true; markOwnEntered(); return; }
+      if (attemptEnteredMedia) { endSyllabusPrint(attemptId, false, "media"); return; } // entered print media, now left it
+      prunePrintCalls();
+      // PR #20 Round 2 (R2-A): the start grace only applies before ANY start signal. Once
+      // beforeprint fired, the print dialog has started, so a slow or unobservable print-media
+      // transition must not tear down the syllabus layout; recovery is afterprint, print-media
+      // exit, dialog close/cancel, or a new attempt.
+      if (!attemptSawBeforePrint && Date.now() - startedAt >= PRINT_START_GRACE_MS) endSyllabusPrint(attemptId); // rendering never started
     }, PRINT_WATCH_INTERVAL_MS);
   }
   function printSyllabus() {
     if (!syllabusDlg.open) return;
     // New attempt: invalidate any earlier attempt and cancel its pending timer.
     clearAttemptTimer();
+    for (const c of printCalls) if (c.attemptId === activePrintId && !c.state) c.superseded = true;
     activePrintId += 1;
     const attemptId = activePrintId;
     syllabusPrintActive = true;
@@ -158,8 +202,10 @@
     attemptEnteredMedia = printMediaActive();
     document.body.classList.add("wl-printing");
     let returned = false;
-    const call = { attemptId, state: null, endedAt: 0, sawBefore: false };
+    const call = { attemptId, state: null, endedAt: 0, sawBefore: false, at: Date.now(), superseded: false, entered: false, left: false };
+    prunePrintCalls();
     printCalls.push(call);
+    prunePrintCalls();
     try {
       window.print();
       returned = true;
@@ -181,33 +227,35 @@
     for (let i = printCalls.length - 1; i >= 0; i--) {
       if (printCalls[i].state !== "afterprint") { printCalls[i].sawBefore = true; break; }
     }
-    if (!syllabusPrintActive) return;
+    if (!syllabusPrintActive) { prunePrintCalls(); return; }
     attemptSawBeforePrint = true;
-    if (printMediaActive()) attemptEnteredMedia = true;
+    if (printMediaActive()) { attemptEnteredMedia = true; markOwnEntered(); }
+    prunePrintCalls();
   });
   window.addEventListener("afterprint", () => {
-    const now = Date.now();
-    for (let i = printCalls.length - 1; i >= 0; i--) {
-      const c = printCalls[i];
-      if (c.attemptId === activePrintId && syllabusPrintActive) continue;
-      // Completed calls of inactive attempts are finished business.
-      if (c.state === "afterprint") printCalls.splice(i, 1);
-      // A call that ended without afterprint and never produced one within the window is
-      // treated as never going to, so it cannot absorb a later attempt's real completion.
-      else if (c.state === "ended" && now - c.endedAt > STALE_AFTERPRINT_WINDOW_MS) printCalls.splice(i, 1);
-    }
+    prunePrintCalls();
+    const finishedRendering = activeAttemptLeftMedia();
     // Which print() call does this afterprint finish? In order of preference:
+    //  0. PR #20 Round 2 (R2-B): if the active attempt already entered print media and left it,
+    //     its rendering has finished, so this completion is its own, never an abandoned call's;
     //  1. the oldest call whose attempt already ended without afterprint (late stale one);
     //  2. the oldest call that started rendering (saw beforeprint) and awaits afterprint;
     //  3. the oldest call still awaiting afterprint.
     // A newer print() call supersedes an earlier one that never started rendering, so such
     // an earlier call does not claim the newer attempt's own afterprint (race test R3).
     const awaiting = c => c.state !== "afterprint";
-    const call = printCalls.find(c => c.state === "ended")
-      || printCalls.find(c => awaiting(c) && c.sawBefore)
-      || printCalls.find(awaiting);
+    let call = null;
+    if (finishedRendering) call = printCalls.find(c => isActiveCall(c) && awaiting(c)) || null;
+    const viaMedia = !!call || finishedRendering;
+    if (!call) {
+      call = printCalls.find(c => c.state === "ended")
+        || printCalls.find(c => awaiting(c) && c.sawBefore)
+        || printCalls.find(awaiting);
+    }
     if (call) call.state = "afterprint";
+    prunePrintCalls();
     if (!syllabusPrintActive) return;
+    if (viaMedia) { endSyllabusPrint(activePrintId, true); return; }
     if (!call) return; // afterprint with no outstanding syllabus print() (e.g. normal page print)
     if (call.attemptId !== activePrintId) return; // stale completion of an earlier attempt
     endSyllabusPrint(activePrintId, true);
@@ -216,16 +264,16 @@
     const printMedia = window.matchMedia("print");
     const onPrintChange = event => {
       if (!syllabusPrintActive) return;
-      if (event.matches) { attemptEnteredMedia = true; return; }
+      if (event.matches) { attemptEnteredMedia = true; markOwnEntered(); return; }
       // Leaving print media ends the attempt only if this attempt actually entered it.
-      if (attemptEnteredMedia) endSyllabusPrint(activePrintId);
+      if (attemptEnteredMedia) endSyllabusPrint(activePrintId, false, "media");
     };
     if (printMedia.addEventListener) printMedia.addEventListener("change", onPrintChange);
     else if (printMedia.addListener) printMedia.addListener(onPrintChange);
   }
   // Dialog close / cancel (Escape) invalidate the active attempt so late callbacks are stale.
   // End first so the ending attempt's own print() call is the one marked settled.
-  function endAndInvalidate() { endSyllabusPrint(); activePrintId += 1; }
+  function endAndInvalidate() { for (const c of printCalls) if (c.attemptId === activePrintId && !c.state) c.superseded = true; endSyllabusPrint(); activePrintId += 1; prunePrintCalls(); }
   syllabusDlg.addEventListener("close", () => { endAndInvalidate(); restoreFocus(); });
   syllabusDlg.addEventListener("cancel", endAndInvalidate);
 

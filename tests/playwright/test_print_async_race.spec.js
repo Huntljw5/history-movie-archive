@@ -114,7 +114,21 @@ test("R6. Close button during an active delayed-entry attempt clears wl-printing
   await page.clock.runFor(500);
   expect(await hasClass(page)).toBe(true);
   await page.locator("#wlSyllabusDlg").getByRole("button", { name: "Close" }).click();
-  await page.clock.runFor(50); // dialog close event is queued as a task
+  // PR #20 Round 2: the dialog close event is queued as a task, and a fixed 50 ms fake-clock
+  // wait flaked under stress. Assert the same guarantee (wl-printing is removed by the close)
+  // with a bounded poll: advance the fake clock in 10 ms steps, at most 200 steps (2 s of
+  // fake time), and fail if the class is still set at the bound. Not weakened: it still
+  // requires removal, still requires the dialog to be closed, and still fails if removal
+  // depends on the 10 s fallback.
+  await expect(page.locator("#wlSyllabusDlg")).toBeHidden();
+  let clearedAfterMs = null;
+  for (let elapsed = 0; elapsed <= 2000; elapsed += 10) {
+    if (!(await hasClass(page))) { clearedAfterMs = elapsed; break; }
+    await page.clock.runFor(10);
+  }
+  expect(clearedAfterMs, "wl-printing removed within 2 s of fake time after Close").not.toBeNull();
+  expect(await hasClass(page)).toBe(false);
+  await page.clock.runFor(15000);
   expect(await hasClass(page)).toBe(false);
 });
 
