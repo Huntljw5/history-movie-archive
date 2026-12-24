@@ -3,8 +3,9 @@
 Run from the repository root with Python 3.9 or newer:
 
 ```sh
-python3 tools/audit_links.py --offline --output-dir /tmp/audit-links
 python3 tools/audit_links.py --output-dir /tmp/audit-links
+python3 tools/audit_links.py --offline --output-dir /tmp/audit-links
+python3 tools/audit_links.py --live --output-dir /tmp/audit-links
 ```
 
 `--output-dir` is required. The auditor reads `data.json` and
@@ -12,9 +13,15 @@ python3 tools/audit_links.py --output-dir /tmp/audit-links
 in that directory; it never edits catalog content, posters, or links. Output
 files must not be symlinks, hardlinks, or aliases of input files; the output
 directory cannot be inside `posters/`. The directory may be created if absent.
-`--offline` makes no network or DNS requests. It still runs the local URL
-syntax checks (see below) and checks local posters and affiliate tags. The
-manual-only GitHub Actions workflow can also run offline.
+**Offline is the default.** With no mode flag, or with `--offline` (kept for
+compatibility), the auditor makes no network or DNS requests. It still runs
+the local URL syntax checks (see below) and checks local posters and
+affiliate tags. Network checks run only when `--live` (or its alias
+`--online`) is given explicitly; `--live` and `--offline` cannot be combined.
+The manual-only GitHub Actions workflow is also offline by default: its
+`offline` input defaults to `true`, and live checks run only when `offline`
+is set to `false`, which passes `--live`. Until the owner approves live
+checks and sets rate limits and a total time budget, keep audits offline.
 
 The default reports are deterministic for identical inputs and check results.
 Use `--checked-at <text>` to explicitly include a timestamp or other check
@@ -24,7 +31,9 @@ not a valid tag. `--strict-affiliate` promotes each placeholder to FAIL.
 Placeholder detection is case-insensitive (`YOURTAG-20`, `yourtag-20`, and
 mixed case are all the placeholder).
 Unknown, missing, or duplicated tags are drift warnings; the retired
-`happyhousew0c-20` tag is always FAIL, even in a duplicate parameter.
+`happyhousew0c-20` tag is always FAIL, even in a duplicate parameter, on a
+non-Amazon host, or in a URL that fails syntax validation (the decoded,
+case-insensitive tag is checked before the URL syntax).
 Amazon URLs are checked offline and never fetched. Recognized Amazon domains,
 their subdomains, and Amazon short-link domains are an explicit allowlist;
 non-Amazon or unrecognized hosts are warnings. Short links are not expanded,
@@ -96,7 +105,11 @@ read only for successful (2xx) responses; redirect and error statuses are
 classified from the status and headers, so a stalled body cannot hide a
 404/410 or a redirect. A redirect to a different registrable domain is
 reported as `redirect_cross_domain` before the target is resolved, even if
-that target's DNS lookup would fail; the target is never contacted. Within
+that target's DNS lookup would fail; the target is never contacted. The
+destination of every redirect, including one past the five-hop limit, is
+checked against the expected domain before the hop limit is applied. IP
+address literals are compared exactly, before any public-suffix lookup, so a
+redirect between two different IP addresses is cross-domain. Within
 one audit, each URL and trailer-check mode is requested once and the result
 is reused for every field that cites it. On systems with libpsl, its public suffix list determines
 registrable domains; without it the auditor conservatively compares exact
@@ -108,9 +121,25 @@ retired tag, or strict placeholder); `2` means usage, input, or I/O error. Inval
 duplicate keys, and NaN/Infinity are rejected. No status is an approval of
 the underlying historical content.
 
-Report files are written atomically: each report is first written to a
-temporary file in the output directory, flushed, and then moved into place
-with `os.replace`. If writing fails, the previous report files are left
-unchanged and no temporary files remain. The two reports are replaced one
-after the other, so they are not committed as a single transaction; use a
-dedicated output directory.
+Report files are written as a pair through a pinned directory descriptor.
+The output directory is opened component by component with
+`O_DIRECTORY | O_NOFOLLOW`, so a symlinked output directory or parent is
+refused. Both reports are first written to temporary files created relative
+to that descriptor, flushed, and given mode `0644` with `os.fchmod` on the
+open file descriptor (never by path name). The previous reports are copied
+aside first; then each new report is moved into place with `os.replace`
+relative to the descriptor. If writing fails, the previous report files are
+left unchanged and no temporary files remain. If the second replace fails
+after the first succeeded, the first report is rolled back to its previous
+state (or removed if it did not exist before), so the `.md` and `.json`
+reports are never left as a mix of old and new files. Still use a dedicated
+output directory.
+
+Query strings in reports are redacted: in both `audit-links.md` and
+`audit-links.json`, the value of any query parameter whose name looks
+sensitive (for example `token`, `key`, `api_key`, `auth`, `session`,
+`secret`, `sig`, `signature`, `password`, or `credential`) is replaced with
+`REDACTED` in `url`, in `final_url`, and in URLs inside `detail`. Nested URLs
+such as the YouTube oEmbed `url=` parameter are redacted the same way.
+Diagnostic parameters such as the affiliate `tag` and the YouTube video id
+`v` are kept. Affiliate checks run on the original URLs before redaction.

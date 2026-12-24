@@ -11,11 +11,12 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import socket
-import tempfile
+import stat
 import ssl
 import sys
-from urllib.parse import parse_qsl, quote, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, unquote_plus, urljoin, urlsplit
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -194,6 +195,44 @@ def registrable_domain(host):
     return host.removeprefix("www.")
 
 
+def ip_literal(host):
+    """Return the canonical form of an IP-literal host, or None for a name."""
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return str(ip)
+
+
+def domain_key(host):
+    """Key used to decide whether a redirect stayed on the same site.
+
+    IP-address literals are compared exactly (after canonicalization), before
+    any public-suffix lookup: with libpsl, 1.1.1.1 and 8.8.1.1 would otherwise
+    both map to the key "1.1". An IP literal never matches a host name.
+    """
+    ip = ip_literal(host)
+    if ip is not None:
+        return ("ip", ip)
+    return ("name", registrable_domain(host))
+
+
+def redirect_target_problem(target, expected):
+    """Inspect a redirect Location without contacting it.
+
+    Returns (classification, detail) when the redirect must stop here, else None.
+    """
+    try:
+        _, host, _ = parse_url(target)
+    except ValueError as exc:
+        return "malformed", str(exc)
+    if domain_key(host) != expected:
+        return "redirect_cross_domain", "redirect left the expected registrable domain"
+    return None
+
+
 def request(url, host, port, addresses):
     parsed = urlsplit(url)
     cls = http.client.HTTPSConnection if parsed.scheme.lower() == "https" else http.client.HTTPConnection
@@ -287,7 +326,7 @@ def check_network(url, trailer=False, transport=request, resolver=socket.getaddr
             # Compare domains before resolving, so a cross-domain redirect is
             # reported even when the target's DNS lookup fails. The target is
             # never contacted, so the IP guards are not needed for it.
-            domain = registrable_domain(host)
+            domain = domain_key(host)
             if expected is None:
                 expected = domain
             elif domain != expected:
@@ -298,9 +337,17 @@ def check_network(url, trailer=False, transport=request, resolver=socket.getaddr
                 location = headers.get("location")
                 if not location:
                     return "malformed", current, status, "redirect has no Location"
+                target = urljoin(current, location)
+                # Inspect the destination before applying the hop limit, so a
+                # redirect past the limit to another domain is still reported as
+                # redirect_cross_domain (FAIL) rather than transient (WARNING).
+                # The destination is not contacted here.
+                problem = redirect_target_problem(target, expected)
+                if problem:
+                    return problem[0], target, status, problem[1]
                 if hop == MAX_REDIRECTS:
                     return "transient", current, status, "redirect hop limit exceeded"
-                current = urljoin(current, location)
+                current = target
                 redirected = True
                 continue
             if trailer and status == 404:
@@ -332,7 +379,43 @@ def check_network(url, trailer=False, transport=request, resolver=socket.getaddr
         return "transient", locals().get("current", url), None, type(exc).__name__
 
 
+RETIRED_TAG = "happyhousew0c-20"
+
+
+def raw_query(url):
+    """Best-effort query string, even when the URL fails syntax validation."""
+    try:
+        return urlsplit(url).query
+    except ValueError:
+        pass
+    # urlsplit rejects some malformed authorities (for example an unclosed
+    # IPv6 bracket); fall back to splitting the text directly.
+    rest = url.partition("?")[2]
+    return rest.partition("#")[0]
+
+
+def has_retired_tag(url):
+    if not isinstance(url, str):
+        return False
+    query = raw_query(url)
+    tags = [value for key, value in parse_qsl(query, keep_blank_values=True) if key.lower() == "tag"]
+    if any(tag.lower() == RETIRED_TAG for tag in tags):
+        return True
+    # Also catch a retired tag hidden behind a stray ";" or an undecodable
+    # query, which parse_qsl would not split into a tag parameter.
+    for piece in re.split(r"[&;]", query):
+        key, sep, value = piece.partition("=")
+        if sep and unquote_plus(key).lower() == "tag" and unquote_plus(value).lower() == RETIRED_TAG:
+            return True
+    return False
+
+
 def affiliate(url, strict):
+    # A retired tag is a FAIL wherever it appears, so look for it (decoded and
+    # case-insensitively) before URL syntax validation, which would otherwise
+    # turn a malformed URL carrying the retired tag into a WARNING.
+    if has_retired_tag(url):
+        return "FAIL", "affiliate_retired", "retired affiliate tag"
     try:
         parsed, host, _ = parse_url(url)
         tags = [value for key, value in parse_qsl(parsed.query, keep_blank_values=True) if key.lower() == "tag"]
@@ -349,6 +432,64 @@ def affiliate(url, strict):
         return "WARNING", "affiliate_drift", "unexpected affiliate tag"
     except ValueError as exc:
         return "WARNING", "malformed", str(exc)
+
+
+REDACTED = "REDACTED"
+# Query parameter values are redacted in reports when the parameter name looks
+# sensitive: token, key, auth, session, secret, signature, password, credential,
+# and similar. Diagnostic parameters such as the affiliate "tag" and YouTube "v"
+# are kept as they are.
+SENSITIVE_QUERY_NAME = re.compile(
+    r"token|key|auth|sess|secret|sig|passw|pwd|cred|cookie|jwt|bearer|nonce|otp"
+    r"|ticket|oauth|saml|csrf|xsrf|sid",
+    re.IGNORECASE)
+URL_IN_TEXT = re.compile(r"https?://[^\s\`<>\"']+", re.IGNORECASE)
+
+
+def redact_query(query, depth=0):
+    pieces = []
+    for piece in query.split("&"):
+        key, sep, value = piece.partition("=")
+        if not sep:
+            pieces.append(piece)
+            continue
+        name = unquote_plus(key).lower()
+        if depth < 2 and unquote_plus(value).lower().startswith(("http://", "https://")):
+            # A nested URL (for example the oEmbed ?url= parameter) is redacted itself.
+            nested = unquote_plus(value)
+            redacted = redact_url(nested, depth + 1)
+            if redacted == nested:
+                pieces.append(piece)
+            else:
+                pieces.append(key + sep + (redacted if nested == value else quote(redacted, safe="")))
+        elif not SENSITIVE_QUERY_NAME.search(name) or value == "":
+            pieces.append(piece)
+        else:
+            pieces.append(key + sep + REDACTED)
+    return "&".join(pieces)
+
+
+def redact_url(url, depth=0):
+    """Return url with non-allowlisted query parameter values replaced."""
+    if not isinstance(url, str) or "?" not in url:
+        return url
+    base, _, rest = url.partition("?")
+    query, hash_sep, fragment = rest.partition("#")
+    return base + "?" + redact_query(query, depth) + hash_sep + fragment
+
+
+def redact_text(text):
+    if not isinstance(text, str):
+        return text
+    return URL_IN_TEXT.sub(lambda m: redact_url(m.group(0)), text)
+
+
+def redacted_finding(item):
+    result = dict(item)
+    for key in ("url", "final_url"):
+        result[key] = redact_url(result.get(key))
+    result["detail"] = redact_text(result.get("detail"))
+    return result
 
 
 def finding(severity, source, film_id, field, url, classification, detail, final_url=None, status_code=None):
@@ -414,6 +555,9 @@ def audit(root, catalogs, offline=False, strict=False, transport=request, resolv
 
 def reports(findings, checked_at=None):
     counts = {severity: sum(x["severity"] == severity for x in findings) for severity in SEVERITIES}
+    # Reports are shareable artifacts, so query values are redacted in both
+    # the Markdown and JSON output (url, final_url, and URLs inside detail).
+    findings = [redacted_finding(x) for x in findings]
     payload = {"counts": counts, "findings": findings}
     if checked_at is not None:
         payload["checked_at"] = checked_at
@@ -435,13 +579,123 @@ def reports(findings, checked_at=None):
     return ("\n".join(lines) + "\n", json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
+REPORT_NAMES = ("audit-links.md", "audit-links.json")
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+def _stat_at(dir_fd, name):
+    try:
+        return os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _same_file(info, other):
+    return info is not None and other is not None and (info.st_dev, info.st_ino) == (other.st_dev, other.st_ino)
+
+
+def _open_output_dir(output_dir):
+    """Open (creating if needed) the output directory component by component.
+
+    Every component is opened relative to its parent's descriptor with
+    O_DIRECTORY | O_NOFOLLOW, so no symlinked directory on the path is
+    followed and the returned descriptor pins the directory that is used.
+    """
+    parts = Path(os.path.abspath(os.fspath(output_dir))).parts
+    fd = os.open(parts[0], os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
+    try:
+        for part in parts[1:]:
+            try:
+                next_fd = os.open(part, DIR_FLAGS, dir_fd=fd)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                next_fd = os.open(part, DIR_FLAGS, dir_fd=fd)
+            except OSError as exc:
+                info = _stat_at(fd, part)
+                if info is not None and stat.S_ISLNK(info.st_mode):
+                    raise ValueError(f"unsafe output directory: {output_dir} (symlinked path component)") from exc
+                raise
+            os.close(fd)
+            fd = next_fd
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _check_destination(dir_fd, name, inputs, input_infos):
+    info = _stat_at(dir_fd, name)
+    if info is None:
+        return None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError(f"unsafe output path: {name}")
+    if any(_same_file(info, other) for other in input_infos):
+        raise ValueError(f"output aliases input: {name}")
+    return info
+
+
+def _create_temp(dir_fd, prefix, content=None, source_fd_name=None):
+    for _ in range(100):
+        name = f"{prefix}{secrets.token_hex(8)}.tmp"
+        try:
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+                         0o600, dir_fd=dir_fd)
+        except FileExistsError:
+            continue
+        try:
+            if source_fd_name is not None:
+                src = os.open(source_fd_name, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), dir_fd=dir_fd)
+                try:
+                    while True:
+                        chunk = os.read(src, 1 << 16)
+                        if not chunk:
+                            break
+                        _write_all(fd, chunk)
+                finally:
+                    os.close(src)
+            else:
+                _write_all(fd, content.encode("utf-8"))
+                # Permissions are set on the open descriptor, never by path name.
+                os.fchmod(fd, 0o644)
+            os.fsync(fd)
+        except BaseException:
+            os.close(fd)
+            _unlink_at(dir_fd, name)
+            raise
+        return name, fd
+    raise OSError("could not create a temporary report file")
+
+
+def _write_all(fd, data):
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        view = view[written:]
+
+
+def _unlink_at(dir_fd, name):
+    try:
+        os.unlink(name, dir_fd=dir_fd)
+    except FileNotFoundError:
+        pass
+
+
 def write_reports(output_dir, root, inputs, contents):
     output_dir = Path(output_dir)
     resolved_dir = output_dir.resolve()
     posters = (root / "posters").resolve()
     if resolved_dir.is_relative_to(posters):
         raise ValueError("output directory must not be inside posters")
-    paths = [output_dir / "audit-links.md", output_dir / "audit-links.json"]
+    paths = [output_dir / name for name in REPORT_NAMES]
+    input_infos = []
+    for input_path in inputs:
+        try:
+            input_infos.append(os.stat(input_path))
+        except FileNotFoundError:
+            pass
     for path in paths:
         if path.is_symlink() or path.resolve() in inputs:
             raise ValueError(f"unsafe output path: {path}")
@@ -450,37 +704,53 @@ def write_reports(output_dir, root, inputs, contents):
                 raise ValueError(f"unsafe output path: {path}")
             if any(os.path.samefile(path, input_path) for input_path in inputs):
                 raise ValueError(f"output aliases input: {path}")
-    output_dir.mkdir(parents=True, exist_ok=True)
-    # Write every report to a temporary file beside its target first, then swap
-    # each one into place with os.replace, so a failed write never leaves a
-    # truncated or partially written report behind.
-    staged = []
+    dir_fd = _open_output_dir(output_dir)
+    temps = []      # new report contents, staged beside their targets
+    backups = []    # copies of the previous reports, for pair rollback
+    replaced = []   # (name, existed_before)
     try:
-        for path, content in zip(paths, contents):
-            fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=output_dir)
-            staged.append((Path(temporary), path))
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-                stream.write(content)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.chmod(temporary, 0o644)
-        for temporary, path in staged:
-            # Re-check the destination right before replacing it.
-            if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_nlink != 1)):
-                raise ValueError(f"unsafe output path: {path}")
-            os.replace(temporary, path)
+        for name in REPORT_NAMES:
+            _check_destination(dir_fd, name, inputs, input_infos)
+        # Stage both new reports through the pinned directory descriptor first,
+        # so a failed write never touches the existing reports.
+        for name, content in zip(REPORT_NAMES, contents):
+            temps.append((_create_temp(dir_fd, f".{name}.", content=content)[0], name))
+        # Keep a private copy of each previous report before replacing anything.
+        for name in REPORT_NAMES:
+            if _stat_at(dir_fd, name) is not None:
+                backups.append((_create_temp(dir_fd, f".{name}.bak.", source_fd_name=name)[0], name))
+        try:
+            for temporary, name in temps:
+                _check_destination(dir_fd, name, inputs, input_infos)
+                existed = _stat_at(dir_fd, name) is not None
+                os.replace(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                replaced.append((name, existed))
+        except BaseException:
+            # Pair rollback: if the second replace fails after the first
+            # succeeded, restore the first report to its previous state so the
+            # pair is never a mix of old and new files.
+            for name, existed in reversed(replaced):
+                backup = next((b for b, n in backups if n == name), None)
+                if existed and backup is not None:
+                    os.replace(backup, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                elif not existed:
+                    _unlink_at(dir_fd, name)
+            raise
+        os.fsync(dir_fd)
     finally:
-        for temporary, _ in staged:
-            try:
-                temporary.unlink()
-            except FileNotFoundError:
-                pass
+        for temporary, _ in temps + backups:
+            _unlink_at(dir_fd, temporary)
+        os.close(dir_fd)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", required=True, type=Path)
-    parser.add_argument("--offline", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--offline", action="store_true",
+                      help="skip network checks (the default; accepted for compatibility)")
+    mode.add_argument("--live", "--online", dest="live", action="store_true",
+                      help="perform network checks (must be requested explicitly)")
     parser.add_argument("--strict-affiliate", action="store_true")
     parser.add_argument("--checked-at")
     args = parser.parse_args(argv)
@@ -488,7 +758,8 @@ def main(argv=None):
         inputs = [(ROOT / "data.json").resolve(), (ROOT / "extended_archive.json").resolve()]
         catalogs = [("data.json", load_catalog(inputs[0], "films")),
                     ("extended_archive.json", load_catalog(inputs[1], "titles"))]
-        findings = audit(ROOT, catalogs, args.offline, args.strict_affiliate)
+        # Offline is the default; network checks run only with --live/--online.
+        findings = audit(ROOT, catalogs, not args.live, args.strict_affiliate)
         write_reports(args.output_dir, ROOT, inputs, reports(findings, args.checked_at))
         return int(any(x["severity"] == "FAIL" for x in findings))
     except (OSError, ValueError, UnicodeError, RuntimeError) as exc:

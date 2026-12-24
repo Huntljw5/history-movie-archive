@@ -434,7 +434,7 @@ def test_report_writes_are_atomic_on_replace_error(tmp_path, monkeypatch):
     (output / "audit-links.md").write_text("old markdown\n")
     (output / "audit-links.json").write_text("old json\n")
 
-    def broken_replace(*args):
+    def broken_replace(*args, **kwargs):
         raise OSError("simulated replace failure")
 
     monkeypatch.setattr(auditor.os, "replace", broken_replace)
@@ -450,16 +450,16 @@ def test_report_writes_are_atomic_on_write_error(tmp_path, monkeypatch):
     output.mkdir()
     (output / "audit-links.md").write_text("old markdown\n")
     (output / "audit-links.json").write_text("old json\n")
-    real_mkstemp = auditor.tempfile.mkstemp
+    real_create = auditor._create_temp
     calls = []
 
     def failing_second(*args, **kwargs):
         calls.append(1)
         if len(calls) == 2:
             raise OSError("simulated disk full")
-        return real_mkstemp(*args, **kwargs)
+        return real_create(*args, **kwargs)
 
-    monkeypatch.setattr(auditor.tempfile, "mkstemp", failing_second)
+    monkeypatch.setattr(auditor, "_create_temp", failing_second)
     with pytest.raises(OSError):
         auditor.write_reports(output, tmp_path, [], ("new markdown\n", "new json\n"))
     assert (output / "audit-links.md").read_text() == "old markdown\n"
@@ -569,7 +569,7 @@ def test_dead_status_with_stalled_body_is_fail_and_exit_1(tmp_path, monkeypatch,
         {"film_id": "a", "poster_local": "posters/a.jpg", "accuracy_source": "https://example.com/gone"}]}))
     (tmp_path / "extended_archive.json").write_text(json.dumps({"titles": []}))
     out = tmp_path / "out"
-    assert auditor.main(["--output-dir", str(out)]) == 1
+    assert auditor.main(["--live", "--output-dir", str(out)]) == 1
     report = json.loads((out / "audit-links.json").read_text())
     item = [f for f in report["findings"] if f["field"] == "accuracy_source"][0]
     assert (item["classification"], item["severity"], item["status_code"]) == ("dead_404_410", "FAIL", status)
@@ -856,3 +856,420 @@ def test_symlink_loop_output_dir_exits_2(tmp_path, monkeypatch, capsys):
                              str(tmp_path / "loop_b" / "out")], capture_output=True, text=True)
     assert result.returncode == 2
     assert "Traceback" not in result.stderr and result.stderr.startswith("audit error:")
+
+
+# --- Round-3 fixes and hardening (Copilot review 6498821974 and residual gates) ---
+
+import stat as stat_module
+
+
+PUBLIC = lambda h, p, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", p))]
+
+
+# r5048333090: retired tag detected before URL syntax validation.
+@pytest.mark.parametrize("url", [
+    "https://www.amazon.com:0/dp/x?tag=happyhousew0c-20",
+    "https://www.amazon.com:0/dp/x?tag=%68appyhousew0c-20",
+    "https://www.amazon.com:0/dp/x?tag=HaPpYhOuSeW0C-20",
+    "https://www.amazon.com:99999/dp/x?tag=happyhousew0c-20",
+    "https://www.amazon.com:/dp/x?tag=happyhousew0c-20",
+    "http://[bad?tag=HaPpYhOuSeW0C-20",
+    "ftp://www.amazon.com/x?tag=happyhousew0c-20",
+    "https://user:pw@www.amazon.com/x?tag=happyhousew0c-20",
+    "https://notamazon.com:0/?tag=happyhousew0c-20",
+    "https://www.amazon.com:0/dp/x?a=1;tag=happyhousew0c-20",
+])
+@pytest.mark.parametrize("strict", [False, True])
+def test_retired_tag_in_malformed_url_is_fail(url, strict):
+    assert auditor.affiliate(url, strict)[:2] == ("FAIL", "affiliate_retired")
+
+
+@pytest.mark.parametrize("url", [
+    "https://www.amazon.com:0/dp/x?tag=YOURTAG-20",
+    "https://www.amazon.com:0/dp/x",
+    "http://[bad?tag=YOURTAG-20",
+    "https://www.amazon.com:0/dp/x?tag=happyhousew0c-21",
+])
+def test_malformed_affiliate_url_without_retired_tag_still_warns(url):
+    assert auditor.affiliate(url, False)[:2] == ("WARNING", "malformed")
+
+
+def test_valid_affiliate_results_unchanged_by_early_retired_check():
+    assert auditor.affiliate("https://www.amazon.com/dp/x?tag=YOURTAG-20", False)[0] == "KNOWN EXCEPTION"
+    assert auditor.affiliate("https://www.amazon.com/dp/x?tag=happyhousew0c-20", False)[0] == "FAIL"
+    assert auditor.affiliate("https://notamazon.com/?tag=YOURTAG-20", False)[1] == "malformed"
+
+
+def test_cli_offline_fails_on_retired_tag_in_malformed_url(tmp_path, monkeypatch):
+    monkeypatch.setattr(auditor, "ROOT", tmp_path)
+    make_posters(tmp_path)
+    (tmp_path / "data.json").write_text(json.dumps({"films": [
+        {"film_id": "a", "poster_local": "posters/a.jpg",
+         "amazon_bluray_url": "https://www.amazon.com:0/dp/x?tag=%68appyhousew0c-20"}]}))
+    (tmp_path / "extended_archive.json").write_text(json.dumps({"titles": []}))
+    out = tmp_path / "out"
+    assert auditor.main(["--output-dir", str(out)]) == 1
+    payload = json.loads((out / "audit-links.json").read_text())
+    assert [(f["severity"], f["classification"]) for f in payload["findings"]
+            if f["field"] == "amazon_bluray_url"] == [("FAIL", "affiliate_retired")]
+
+
+# r5048333043: redirect destination domain checked before the hop limit.
+def redirect_chain(final_location, same_domain_hops=5):
+    def transport(url, *args):
+        n = int(url.rsplit("/", 1)[1])
+        if n < same_domain_hops:
+            return 302, {"location": f"https://example.com/{n + 1}"}, b""
+        return 302, {"location": final_location}, b""
+    return transport
+
+
+@pytest.mark.parametrize("final_location", [
+    "https://unrelated.test/x",
+    "https://www.unrelated.test/x",
+    "//unrelated.test/x",
+])
+def test_cross_domain_redirect_past_hop_limit_is_fail(final_location):
+    contacted = []
+
+    def transport(url, *args):
+        contacted.append(url)
+        return redirect_chain(final_location)(url)
+
+    result = auditor.check_network("https://example.com/0", transport=transport, resolver=PUBLIC)
+    assert result[0] == "redirect_cross_domain"
+    assert result[1] == "https:" + final_location if final_location.startswith("//") else final_location
+    assert not any("unrelated" in url for url in contacted)
+
+
+def test_same_domain_redirect_past_hop_limit_stays_transient():
+    result = auditor.check_network("https://example.com/0", transport=redirect_chain("https://www.example.com/9"),
+                                   resolver=PUBLIC)
+    assert result[:2] == ("transient", "https://example.com/5")
+    assert result[3] == "redirect hop limit exceeded"
+
+
+def test_malformed_redirect_destination_past_hop_limit_is_malformed():
+    result = auditor.check_network("https://example.com/0", transport=redirect_chain("ftp://example.com/9"),
+                                   resolver=PUBLIC)
+    assert result[0] == "malformed"
+
+
+def test_cross_domain_redirect_past_hop_limit_fails_audit_and_cli(tmp_path, monkeypatch):
+    monkeypatch.setattr(auditor, "ROOT", tmp_path)
+    make_posters(tmp_path)
+    (tmp_path / "data.json").write_text(json.dumps({"films": [
+        {"film_id": "a", "poster_local": "posters/a.jpg", "accuracy_source": "https://example.com/0"}]}))
+    (tmp_path / "extended_archive.json").write_text(json.dumps({"titles": []}))
+    real_audit = auditor.audit
+    chain = redirect_chain("https://unrelated.test/x")
+    monkeypatch.setattr(auditor, "audit", lambda *a, **k: real_audit(
+        *a, **{**k, "transport": chain, "resolver": PUBLIC}))
+    out = tmp_path / "out"
+    assert auditor.main(["--live", "--output-dir", str(out)]) == 1
+    payload = json.loads((out / "audit-links.json").read_text())
+    assert [(f["severity"], f["classification"]) for f in payload["findings"]
+            if f["field"] == "accuracy_source"] == [("FAIL", "redirect_cross_domain")]
+
+
+# r5048332992: IP literals compared exactly before public-suffix lookup.
+@pytest.mark.parametrize("hide_libpsl", [False, True])
+def test_redirect_between_distinct_ip_literals_is_cross_domain(monkeypatch, hide_libpsl):
+    if hide_libpsl:
+        exact_host_fallback(monkeypatch)
+    auditor.registrable_domain.cache_clear()
+    contacted = []
+
+    def transport(url, *args):
+        contacted.append(url)
+        return (302, {"location": "https://8.8.1.1/"}, b"") if "1.1.1.1" in url else (200, {}, b"ok")
+
+    result = auditor.check_network("https://1.1.1.1/", transport=transport,
+                                   resolver=lambda h, p, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (h, p))])
+    assert result[0] == "redirect_cross_domain"
+    assert contacted == ["https://1.1.1.1/"]
+    auditor.registrable_domain.cache_clear()
+
+
+@pytest.mark.parametrize("hide_libpsl", [False, True])
+def test_redirect_between_same_ip_literal_is_same_domain(monkeypatch, hide_libpsl):
+    if hide_libpsl:
+        exact_host_fallback(monkeypatch)
+    auditor.registrable_domain.cache_clear()
+
+    def transport(url, *args):
+        return (302, {"location": "https://1.1.1.1/next"}, b"") if url.endswith("/") else (200, {}, b"ok")
+
+    assert auditor.check_network("https://1.1.1.1/", transport=transport,
+                                 resolver=lambda h, p, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (h, p))])[0] == "redirect_same_domain"
+    auditor.registrable_domain.cache_clear()
+
+
+def test_domain_key_ip_literals_and_names():
+    assert auditor.domain_key("1.1.1.1") != auditor.domain_key("8.8.1.1")
+    assert auditor.domain_key("1.1.1.1") == auditor.domain_key("1.1.1.1")
+    assert auditor.domain_key("2606:4700:4700::1111") == auditor.domain_key("2606:4700:4700:0:0:0:0:1111")
+    assert auditor.domain_key("2606:4700:4700::1111") != auditor.domain_key("2606:4700:4700::1001")
+    assert auditor.domain_key("::ffff:1.1.1.1") == auditor.domain_key("1.1.1.1")
+    assert auditor.domain_key("1.1.1.1") != auditor.domain_key("example.com")
+    assert auditor.domain_key("www.example.com") == auditor.domain_key("example.com")
+
+
+def test_ipv6_literal_redirect_to_other_ipv6_is_cross_domain():
+    def transport(url, *args):
+        return ((302, {"location": "https://[2606:4700:4700::1001]/"}, b"")
+                if url.endswith("::1111]/") else (200, {}, b"ok"))
+
+    def resolver(h, p, **k):
+        return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", (h, p, 0, 0))]
+
+    assert auditor.check_network("https://[2606:4700:4700::1111]/", transport=transport,
+                                 resolver=resolver)[0] == "redirect_cross_domain"
+
+
+# Pinned directory descriptor, fchmod, and paired rollback.
+def old_pair(tmp_path):
+    output = tmp_path / "out"
+    output.mkdir()
+    (output / "audit-links.md").write_text("old markdown\n")
+    (output / "audit-links.json").write_text("old json\n")
+    return output
+
+
+def test_second_replace_failure_rolls_back_first_report(tmp_path, monkeypatch):
+    output = old_pair(tmp_path)
+    real_replace = os.replace
+    calls = []
+
+    def fail_second(src, dst, *args, **kwargs):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise OSError("simulated failure replacing the second report")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(auditor.os, "replace", fail_second)
+    with pytest.raises(OSError):
+        auditor.write_reports(output, tmp_path, [], ("new markdown\n", "new json\n"))
+    assert (output / "audit-links.md").read_text() == "old markdown\n"
+    assert (output / "audit-links.json").read_text() == "old json\n"
+    assert sorted(p.name for p in output.iterdir()) == ["audit-links.json", "audit-links.md"]
+
+
+def test_second_replace_failure_removes_first_report_when_none_existed(tmp_path, monkeypatch):
+    output = tmp_path / "out"
+    real_replace = os.replace
+    calls = []
+
+    def fail_second(src, dst, *args, **kwargs):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise OSError("simulated failure replacing the second report")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(auditor.os, "replace", fail_second)
+    with pytest.raises(OSError):
+        auditor.write_reports(output, tmp_path, [], ("new markdown\n", "new json\n"))
+    assert list(output.iterdir()) == []
+
+
+def test_report_permissions_use_fchmod_not_path_chmod(tmp_path, monkeypatch):
+    output = tmp_path / "out"
+
+    def forbidden_chmod(*args, **kwargs):
+        raise AssertionError("path-based chmod used")
+
+    monkeypatch.setattr(auditor.os, "chmod", forbidden_chmod)
+    seen = []
+    real_fchmod = os.fchmod
+
+    def recording_fchmod(fd, mode):
+        seen.append((stat_module.S_ISREG(os.fstat(fd).st_mode), mode))
+        return real_fchmod(fd, mode)
+
+    monkeypatch.setattr(auditor.os, "fchmod", recording_fchmod)
+    auditor.write_reports(output, tmp_path, [], ("m\n", "j\n"))
+    assert seen == [(True, 0o644), (True, 0o644)]
+    for name in ("audit-links.md", "audit-links.json"):
+        assert (output / name).stat().st_mode & 0o777 == 0o644
+
+
+def test_report_writes_go_through_pinned_directory_descriptor(tmp_path, monkeypatch):
+    output = tmp_path / "out"
+    calls = []
+    real_replace = os.replace
+
+    def recording_replace(src, dst, *args, **kwargs):
+        calls.append((kwargs.get("src_dir_fd"), kwargs.get("dst_dir_fd")))
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(auditor.os, "replace", recording_replace)
+    auditor.write_reports(output, tmp_path, [], ("m\n", "j\n"))
+    assert len(calls) == 2
+    assert all(src is not None and src == dst for src, dst in calls)
+
+
+def test_symlinked_output_directory_is_refused(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    with pytest.raises(ValueError, match="unsafe output directory"):
+        auditor.write_reports(link, tmp_path, [], ("m\n", "j\n"))
+    with pytest.raises(ValueError, match="unsafe output directory"):
+        auditor.write_reports(link / "sub", tmp_path, [], ("m\n", "j\n"))
+    assert list(real.iterdir()) == []
+
+
+def test_cli_symlinked_output_directory_exits_2(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(auditor, "ROOT", tmp_path)
+    make_posters(tmp_path)
+    (tmp_path / "data.json").write_text(json.dumps({"films": []}))
+    (tmp_path / "extended_archive.json").write_text(json.dumps({"titles": []}))
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    assert auditor.main(["--output-dir", str(tmp_path / "link")]) == 2
+    assert "audit error" in capsys.readouterr().err
+    assert list(real.iterdir()) == []
+
+
+def test_output_directory_swap_after_open_does_not_redirect_writes(tmp_path, monkeypatch):
+    output = tmp_path / "out"
+    output.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    real_create = auditor._create_temp
+    swapped = []
+
+    def swap_then_create(*args, **kwargs):
+        if not swapped:
+            swapped.append(True)
+            output.rename(tmp_path / "moved")
+            output.symlink_to(elsewhere)
+        return real_create(*args, **kwargs)
+
+    monkeypatch.setattr(auditor, "_create_temp", swap_then_create)
+    auditor.write_reports(output, tmp_path, [], ("m\n", "j\n"))
+    assert list(elsewhere.iterdir()) == []
+    assert sorted(p.name for p in (tmp_path / "moved").iterdir()) == ["audit-links.json", "audit-links.md"]
+
+
+# Query-string redaction in reports.
+def report_item(**overrides):
+    item = dict(severity="INFO", source_file="data.json", film_id="x", field="accuracy_source",
+                url="https://example.com/a", final_url=None, status_code=200,
+                classification="ok", detail="HTTP response received")
+    item.update(overrides)
+    return item
+
+
+@pytest.mark.parametrize("param", ["token", "access_token", "api_key", "key", "auth", "session",
+                                   "sessionid", "secret", "sig", "signature", "password", "X-Amz-Signature"])
+def test_sensitive_query_values_redacted_in_both_reports(param):
+    markdown, encoded = auditor.reports([report_item(
+        url=f"https://example.com/a?{param}=SECRET123&tag=YOURTAG-20",
+        final_url=f"https://example.com/b?{param}=SECRET123")])
+    assert "SECRET123" not in markdown
+    assert "SECRET123" not in encoded
+    assert f"{param}=REDACTED" in markdown
+    assert "tag=YOURTAG-20" in markdown
+    assert json.loads(encoded)["findings"][0]["final_url"] == f"https://example.com/b?{param}=REDACTED"
+
+
+def test_nested_url_query_in_final_url_is_redacted():
+    markdown, encoded = auditor.reports([report_item(
+        field="trailer_url",
+        final_url="https://www.youtube.com/oembed?url=https%3A%2F%2Fexample.com%2F%3Ftoken%3DSECRET123&format=json")])
+    assert "SECRET123" not in markdown and "SECRET123" not in encoded
+    assert "format=json" in encoded
+
+
+def test_urls_inside_detail_are_redacted():
+    markdown, encoded = auditor.reports([report_item(detail="redirect to https://example.com/x?token=SECRET123")])
+    assert "SECRET123" not in markdown and "SECRET123" not in encoded
+
+
+def test_nonsensitive_query_parameters_are_kept():
+    url = "https://www.youtube.com/watch?v=abcdefghijk&t=30"
+    markdown, encoded = auditor.reports([report_item(url=url)])
+    assert url in markdown and url in encoded
+
+
+def test_cli_report_never_contains_token_value(tmp_path, monkeypatch):
+    monkeypatch.setattr(auditor, "ROOT", tmp_path)
+    make_posters(tmp_path)
+    (tmp_path / "data.json").write_text(json.dumps({"films": [
+        {"film_id": "a", "poster_local": "posters/a.jpg",
+         "accuracy_source": "https://example.com/a?token=SECRET123"}]}))
+    (tmp_path / "extended_archive.json").write_text(json.dumps({"titles": []}))
+    out = tmp_path / "out"
+    assert auditor.main(["--output-dir", str(out)]) == 0
+    for name in ("audit-links.md", "audit-links.json"):
+        text = (out / name).read_text()
+        assert "SECRET123" not in text
+        assert "token=REDACTED" in text
+
+
+# Offline is the default.
+def cli_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(auditor, "ROOT", tmp_path)
+    make_posters(tmp_path)
+    (tmp_path / "data.json").write_text(json.dumps({"films": [
+        {"film_id": "a", "poster_local": "posters/a.jpg", "accuracy_source": "https://example.com/a"}]}))
+    (tmp_path / "extended_archive.json").write_text(json.dumps({"titles": []}))
+
+
+def record_network(monkeypatch):
+    modes = []
+    real_audit = auditor.audit
+
+    def recording(*args, **kwargs):
+        findings = real_audit(*args, **{**kwargs, "transport": lambda *a: (200, {}, b"ok"),
+                                         "resolver": PUBLIC})
+        modes.append(args[2] if len(args) > 2 else kwargs.get("offline"))
+        return findings
+
+    monkeypatch.setattr(auditor, "audit", recording)
+    return modes
+
+
+def test_cli_defaults_to_offline(tmp_path, monkeypatch):
+    cli_root(tmp_path, monkeypatch)
+    modes = record_network(monkeypatch)
+    out = tmp_path / "out"
+    assert auditor.main(["--output-dir", str(out)]) == 0
+    assert modes == [True]
+    payload = json.loads((out / "audit-links.json").read_text())
+    assert [f["classification"] for f in payload["findings"] if f["field"] == "accuracy_source"] == ["skipped"]
+
+
+@pytest.mark.parametrize("flag", ["--live", "--online"])
+def test_cli_live_flag_enables_network_checks(tmp_path, monkeypatch, flag):
+    cli_root(tmp_path, monkeypatch)
+    modes = record_network(monkeypatch)
+    out = tmp_path / "out"
+    assert auditor.main([flag, "--output-dir", str(out)]) == 0
+    assert modes == [False]
+    payload = json.loads((out / "audit-links.json").read_text())
+    assert [f["classification"] for f in payload["findings"] if f["field"] == "accuracy_source"] == ["ok"]
+
+
+def test_cli_offline_flag_still_accepted(tmp_path, monkeypatch):
+    cli_root(tmp_path, monkeypatch)
+    modes = record_network(monkeypatch)
+    assert auditor.main(["--offline", "--output-dir", str(tmp_path / "out")]) == 0
+    assert modes == [True]
+
+
+def test_cli_live_and_offline_together_rejected(tmp_path, monkeypatch):
+    cli_root(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        auditor.main(["--live", "--offline", "--output-dir", str(tmp_path / "out")])
+    assert exc.value.code == 2
+
+
+def test_workflow_defaults_to_offline():
+    text = (Path(auditor.__file__).resolve().parent.parent / ".github" / "workflows" / "audit-links.yml").read_text()
+    assert "default: true" in text
+    assert "default: false" not in text
+    assert 'args+=(--live)' in text
