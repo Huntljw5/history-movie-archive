@@ -92,188 +92,182 @@
   importDlg.addEventListener("close", () => { clearSharedHash(); restoreFocus(); });
   // PR #86 print lifecycle: "wl-printing" is set ONLY while the syllabus Print action runs,
   // never when the syllabus dialog merely opens, so normal whole-page printing is unaffected.
-  // PR #89: every cleanup is bound to the active print attempt (monotonically increasing
-  // activePrintId). There is no zero-delay timer: window.print() may return before print media
-  // becomes active, so an attempt that has not started rendering stays active until
-  // afterprint, until print media is entered and then left, until the dialog closes/cancels,
-  // or until a bounded fallback timeout for that attempt.
+  //
+  // PR #20 Round 4 (Dot bridge PR #138 / #141, owner-approved bounded correction): the syllabus
+  // is printed from its OWN print document. "Print / Save as PDF" copies the syllabus into a
+  // dedicated same-origin iframe and calls print() on that iframe's window. The iframe document
+  // always renders the syllabus only, so:
+  //   * the main page is never switched into the syllabus print layout: body.wl-printing is no
+  //     longer set, and ordinary Ctrl+P / whole-page printing of the main page is unaffected
+  //     whatever state an earlier syllabus print is in (R2-B, D-B2 ordinary-print guarantee);
+  //   * beforeprint / afterprint / print-media events of a syllabus print are delivered to the
+  //     iframe's window, and each attempt owns its iframe, so a late completion from an earlier
+  //     attempt can only ever release that earlier attempt's own iframe (High r5049399464,
+  //     High r5049399495). No shared queue of untagged completions is kept, so there is no
+  //     retention window or cap that could discard an unresolved owner.
+  // Syllabus print attempts are serialized: while an attempt is unresolved, another click on
+  // "Print / Save as PDF" is declined (status message) instead of superseding it. An attempt ends
+  // on its own iframe's afterprint, when print media it entered is left, on dialog close/cancel,
+  // when its print() throws, or by the start grace if rendering never starts. Released iframes
+  // are kept (hidden, inert) for a bounded grace so a blocking print() that returns after its
+  // preview closes is not cut off, then removed; at most PRINT_FRAMES_MAX released iframes stay.
   let syllabusPrintActive = false;
   let activePrintId = 0;
-  let attemptSawBeforePrint = false; // beforeprint fired for the active attempt
-  let attemptEnteredMedia = false;   // print media observed active during the active attempt
+  let activeFrame = null;            // iframe of the unresolved syllabus print attempt
+  let attemptSawBeforePrint = false; // beforeprint fired in the active attempt's iframe
+  let attemptEnteredMedia = false;   // print media observed active in the active attempt's iframe
   let attemptTimer = null;
   const PRINT_START_GRACE_MS = 10000;  // print() returned, rendering never observed to start
   const PRINT_WATCH_INTERVAL_MS = 250;
-  const STALE_AFTERPRINT_WINDOW_MS = 60000;
+  const PRINT_FRAME_RELEASE_MS = 60000; // released iframe kept this long before removal
+  const PRINT_FRAMES_MAX = 2;           // released iframes kept at once (oldest removed first)
+  const PRINT_FRAME_ID = "wlSyllabusPrintFrame";
+  const releasedFrames = [];
+  const PRINT_FRAME_CSS = "html,body{margin:0;padding:0;background:#fff;color:#000;font-family:Georgia,serif}"
+    + "dialog{display:block;position:static;border:0;margin:0;padding:0;max-width:none;max-height:none;overflow:visible;background:#fff;color:#000}"
+    + "a{color:#000;overflow-wrap:anywhere}.wl-entry{border-top:1px solid #000;padding:.5rem 0;break-inside:avoid}.wl-entry h4{margin:.5rem 0}"
+    + "h2,h3,p{color:#000}";
 
-  function printMediaActive() {
-    try { return !!(window.matchMedia && window.matchMedia("print").matches); } catch (e) { return false; }
+  function frameMediaActive(frame) {
+    try { return !!(frame && frame.contentWindow && frame.contentWindow.matchMedia && frame.contentWindow.matchMedia("print").matches); } catch (e) { return false; }
   }
   function clearAttemptTimer() {
     if (attemptTimer !== null) { clearInterval(attemptTimer); attemptTimer = null; }
   }
-  // MVHC-132 (Copilot spot-check): afterprint events carry no attempt id, so print()
-  // calls are matched to afterprint events in call order. Every syllabus print() call gets
-  // one entry here; an afterprint settles the oldest entry still awaiting one. An attempt
-  // that ends without its afterprint (fallback timeout, leaving print media, dialog
-  // close/cancel) keeps its entry as "ended", so a later stale afterprint for it settles
-  // that old entry instead of ending a newer attempt.
-  // PR #20 Round 2: entries also record lifecycle signals (created time, superseded, print media
-  // entered/left) so an abandoned attempt cannot capture an immediate retry's completion (R2-B)
-  // and so the list stays bounded (pruning + PRINT_CALLS_MAX hard cap).
-  const PRINT_CALLS_MAX = 8; // hard cap on tracked print() calls (bounded bookkeeping)
-  const printCalls = []; // {attemptId, state: null | "ended" | "afterprint", endedAt, at, superseded, entered, left}
-  function settleCallWithoutAfterprint(attemptId) {
-    for (const c of printCalls) {
-      if (c.attemptId === attemptId && !c.state) { c.state = "ended"; c.endedAt = Date.now(); return; }
-    }
+  function removeFrame(frame) {
+    if (frame && frame.parentNode) frame.parentNode.removeChild(frame);
   }
-  function isActiveCall(c) { return syllabusPrintActive && c.attemptId === activePrintId; }
-  function ownCall() { return printCalls.find(isActiveCall); }
-  function markOwnEntered() { const c = ownCall(); if (c && !c.left) c.entered = true; }
-  function markOwnLeft() { const c = ownCall(); if (c && c.entered) c.left = true; }
-  // The active attempt finished rendering: print media it entered has been left.
-  function activeAttemptLeftMedia() {
-    return syllabusPrintActive && attemptEnteredMedia && !printMediaActive();
+  function releaseFrame(frame) {
+    if (!frame) return;
+    // Kept rendered (off-screen), so a print preview that is still closing is not blanked.
+    frame.setAttribute("data-wl-print-released", "");
+    releasedFrames.push(frame);
+    setTimeout(() => {
+      const i = releasedFrames.indexOf(frame);
+      if (i >= 0) { releasedFrames.splice(i, 1); removeFrame(frame); }
+    }, PRINT_FRAME_RELEASE_MS);
+    while (releasedFrames.length > PRINT_FRAMES_MAX) removeFrame(releasedFrames.shift());
   }
-  // Bounded bookkeeping: drop calls that can no longer own a later afterprint, then cap.
-  function prunePrintCalls() {
-    const now = Date.now();
-    for (let i = printCalls.length - 1; i >= 0; i--) {
-      const c = printCalls[i];
-      if (isActiveCall(c)) continue;
-      const newer = printCalls.slice(i + 1);
-      let drop = false;
-      if (c.state === "afterprint") drop = true;                 // finished business
-      else if (c.superseded && c.state !== "ended" && !c.sawBefore && !c.entered && newer.some(n => n.sawBefore || n.entered)) drop = true;
-      else if (c.state === "ended" && now - c.endedAt > STALE_AFTERPRINT_WINDOW_MS) drop = true;
-      else if (c.superseded && now - c.at > STALE_AFTERPRINT_WINDOW_MS) drop = true;
-      if (drop) printCalls.splice(i, 1);
-    }
-    while (printCalls.length > PRINT_CALLS_MAX) {
-      let idx = printCalls.findIndex(c => !isActiveCall(c));
-      if (idx < 0) idx = 0;
-      printCalls.splice(idx, 1);
-    }
+  function setPrintStatus(text) {
+    const el = syllabusDlg.querySelector(".wl-print-status");
+    if (el) el.textContent = text;
   }
-  // Ends the active attempt. With an attemptId, a stale callback from an earlier attempt is ignored.
-  // endReason "media": the attempt entered print media and then left it (it finished rendering).
-  function endSyllabusPrint(attemptId, viaAfterprint, endReason) {
+  // Builds the isolated print document: a static copy of the syllabus without its buttons.
+  function buildPrintFrame() {
+    const frame = document.createElement("iframe");
+    frame.id = PRINT_FRAME_ID;
+    frame.className = "wl-print-frame";
+    frame.setAttribute("aria-hidden", "true");
+    frame.setAttribute("tabindex", "-1");
+    frame.setAttribute("title", "Study syllabus print document");
+    // Off-screen but laid out with a real size (a zero-size frame can print blank in some browsers).
+    frame.style.cssText = "position:fixed;left:-10000px;top:0;width:800px;height:1100px;border:0;";
+    document.body.appendChild(frame);
+    const doc = frame.contentDocument;
+    doc.open();
+    doc.write("<!doctype html><html><head><meta charset=\"utf-8\"><title>Study Syllabus</title></head><body></body></html>");
+    doc.close();
+    const style = doc.createElement("style");
+    style.textContent = PRINT_FRAME_CSS;
+    doc.head.appendChild(style);
+    const copy = syllabusDlg.cloneNode(true);
+    copy.removeAttribute("id");
+    copy.removeAttribute("aria-labelledby");
+    copy.setAttribute("open", "");
+    copy.querySelectorAll(".wl-actions, script, style, iframe, .wl-print-status").forEach(n => n.remove());
+    doc.body.appendChild(doc.importNode(copy, true));
+    return frame;
+  }
+  // Ends the active attempt and releases its iframe. With an attemptId, a stale callback from an
+  // earlier attempt is ignored. The iframe released is always the active attempt's own.
+  function endSyllabusPrint(attemptId) {
     if (typeof attemptId === "number" && attemptId !== activePrintId) return;
-    if (!viaAfterprint && syllabusPrintActive) {
-      if (endReason === "media") markOwnLeft();
-      settleCallWithoutAfterprint(activePrintId);
-    }
-    if (viaAfterprint) { const c = ownCall(); if (c) c.state = "afterprint"; }
     clearAttemptTimer();
+    const frame = activeFrame;
+    activeFrame = null;
     syllabusPrintActive = false;
     attemptSawBeforePrint = false;
     attemptEnteredMedia = false;
-    document.body.classList.remove("wl-printing");
-    prunePrintCalls();
+    document.body.classList.remove("wl-printing"); // never set by Round 4; kept as a safety reset
+    releaseFrame(frame);
+    if (frame) setPrintStatus("");
   }
-  // Polls this attempt's print-media state (matchMedia change events can be delivered late or
-  // coalesced, so the state is read directly). Marks media entry, ends the attempt once media
-  // was entered and left again, and applies the bounded start grace if rendering never starts.
-  function startAttemptWatch(attemptId) {
+  // Polls the active attempt's own iframe print-media state. Marks media entry, ends the attempt
+  // once that media was entered and left again, and applies the bounded start grace if rendering
+  // never starts. Once beforeprint fired, the print dialog has started, so a slow or unobservable
+  // print-media transition must not end the attempt (R2-A); recovery is its afterprint,
+  // print-media exit, or dialog close/cancel.
+  function startAttemptWatch(attemptId, frame) {
     clearAttemptTimer();
     const startedAt = Date.now();
     attemptTimer = setInterval(() => {
-      if (attemptId !== activePrintId || !syllabusPrintActive) { clearAttemptTimer(); return; } // stale attempt
-      if (printMediaActive()) { attemptEnteredMedia = true; markOwnEntered(); return; }
-      if (attemptEnteredMedia) { endSyllabusPrint(attemptId, false, "media"); return; } // entered print media, now left it
-      prunePrintCalls();
-      // PR #20 Round 2 (R2-A): the start grace only applies before ANY start signal. Once
-      // beforeprint fired, the print dialog has started, so a slow or unobservable print-media
-      // transition must not tear down the syllabus layout; recovery is afterprint, print-media
-      // exit, dialog close/cancel, or a new attempt.
-      if (!attemptSawBeforePrint && Date.now() - startedAt >= PRINT_START_GRACE_MS) endSyllabusPrint(attemptId); // rendering never started
+      if (attemptId !== activePrintId || !syllabusPrintActive || activeFrame !== frame) { clearAttemptTimer(); return; }
+      if (frameMediaActive(frame)) { attemptEnteredMedia = true; return; }
+      if (attemptEnteredMedia) { endSyllabusPrint(attemptId); return; }
+      if (!attemptSawBeforePrint && Date.now() - startedAt >= PRINT_START_GRACE_MS) endSyllabusPrint(attemptId);
     }, PRINT_WATCH_INTERVAL_MS);
   }
   function printSyllabus() {
     if (!syllabusDlg.open) return;
-    // New attempt: invalidate any earlier attempt and cancel its pending timer.
-    clearAttemptTimer();
-    for (const c of printCalls) if (c.attemptId === activePrintId && !c.state) c.superseded = true;
+    if (syllabusPrintActive) {
+      // Serialized: decline the new attempt; the unresolved attempt keeps its own print document.
+      setPrintStatus("A syllabus print is still open. Finish or cancel it, or close the syllabus, before printing again.");
+      return;
+    }
     activePrintId += 1;
     const attemptId = activePrintId;
+    let frame;
+    try {
+      frame = buildPrintFrame();
+    } catch (e) {
+      removeFrame(document.getElementById(PRINT_FRAME_ID));
+      throw e;
+    }
+    activeFrame = frame;
     syllabusPrintActive = true;
     attemptSawBeforePrint = false;
-    attemptEnteredMedia = printMediaActive();
-    document.body.classList.add("wl-printing");
-    let returned = false;
-    const call = { attemptId, state: null, endedAt: 0, sawBefore: false, at: Date.now(), superseded: false, entered: false, left: false };
-    prunePrintCalls();
-    printCalls.push(call);
-    prunePrintCalls();
+    attemptEnteredMedia = frameMediaActive(frame);
+    setPrintStatus("");
+    const win = frame.contentWindow;
+    const isCurrent = () => attemptId === activePrintId && activeFrame === frame;
+    win.addEventListener("beforeprint", () => {
+      if (!isCurrent()) return;
+      attemptSawBeforePrint = true;
+      if (frameMediaActive(frame)) attemptEnteredMedia = true;
+    });
+    win.addEventListener("afterprint", () => {
+      if (!isCurrent()) return; // completion of a released attempt: only its own iframe is affected
+      endSyllabusPrint(attemptId);
+    });
     try {
-      window.print();
+      const media = win.matchMedia("print");
+      const onChange = event => {
+        if (!isCurrent()) return;
+        if (event.matches) { attemptEnteredMedia = true; return; }
+        if (attemptEnteredMedia) endSyllabusPrint(attemptId);
+      };
+      if (media.addEventListener) media.addEventListener("change", onChange);
+      else if (media.addListener) media.addListener(onChange);
+    } catch (e) {}
+    let returned = false;
+    try {
+      // Do not focus the iframe: keyboard focus stays in the syllabus dialog so Escape still cancels it.
+      win.print();
       returned = true;
     } finally {
-      if (attemptId !== activePrintId) {
-        // Superseded while print() ran (e.g. dialog closed): leave the newer state alone.
+      if (!isCurrent()) {
+        // Ended while print() ran (blocking afterprint, dialog closed): leave newer state alone.
       } else if (!returned) {
-        printCalls.splice(printCalls.indexOf(call), 1); // threw: no afterprint will follow
-        endSyllabusPrint(attemptId); // window.print() threw
-      } else if (syllabusPrintActive) {
-        // Blocking browsers return after the dialog closes (afterprint already cleared it).
-        // Otherwise keep wl-printing until this attempt's lifecycle ends or its fallback fires.
-        startAttemptWatch(attemptId);
+        endSyllabusPrint(attemptId); // print() threw
+      } else {
+        // Blocking browsers return after the dialog closes (afterprint already ended it).
+        // Otherwise keep this attempt until its own lifecycle ends or its start grace fires.
+        startAttemptWatch(attemptId, frame);
       }
     }
   }
-  window.addEventListener("beforeprint", () => {
-    // Attribute beforeprint to the newest print() call still awaiting its afterprint.
-    for (let i = printCalls.length - 1; i >= 0; i--) {
-      if (printCalls[i].state !== "afterprint") { printCalls[i].sawBefore = true; break; }
-    }
-    if (!syllabusPrintActive) { prunePrintCalls(); return; }
-    attemptSawBeforePrint = true;
-    if (printMediaActive()) { attemptEnteredMedia = true; markOwnEntered(); }
-    prunePrintCalls();
-  });
-  window.addEventListener("afterprint", () => {
-    prunePrintCalls();
-    const finishedRendering = activeAttemptLeftMedia();
-    // Which print() call does this afterprint finish? In order of preference:
-    //  0. PR #20 Round 2 (R2-B): if the active attempt already entered print media and left it,
-    //     its rendering has finished, so this completion is its own, never an abandoned call's;
-    //  1. the oldest call whose attempt already ended without afterprint (late stale one);
-    //  2. the oldest call that started rendering (saw beforeprint) and awaits afterprint;
-    //  3. the oldest call still awaiting afterprint.
-    // A newer print() call supersedes an earlier one that never started rendering, so such
-    // an earlier call does not claim the newer attempt's own afterprint (race test R3).
-    const awaiting = c => c.state !== "afterprint";
-    let call = null;
-    if (finishedRendering) call = printCalls.find(c => isActiveCall(c) && awaiting(c)) || null;
-    const viaMedia = !!call || finishedRendering;
-    if (!call) {
-      call = printCalls.find(c => c.state === "ended")
-        || printCalls.find(c => awaiting(c) && c.sawBefore)
-        || printCalls.find(awaiting);
-    }
-    if (call) call.state = "afterprint";
-    prunePrintCalls();
-    if (!syllabusPrintActive) return;
-    if (viaMedia) { endSyllabusPrint(activePrintId, true); return; }
-    if (!call) return; // afterprint with no outstanding syllabus print() (e.g. normal page print)
-    if (call.attemptId !== activePrintId) return; // stale completion of an earlier attempt
-    endSyllabusPrint(activePrintId, true);
-  });
-  if (window.matchMedia) {
-    const printMedia = window.matchMedia("print");
-    const onPrintChange = event => {
-      if (!syllabusPrintActive) return;
-      if (event.matches) { attemptEnteredMedia = true; markOwnEntered(); return; }
-      // Leaving print media ends the attempt only if this attempt actually entered it.
-      if (attemptEnteredMedia) endSyllabusPrint(activePrintId, false, "media");
-    };
-    if (printMedia.addEventListener) printMedia.addEventListener("change", onPrintChange);
-    else if (printMedia.addListener) printMedia.addListener(onPrintChange);
-  }
-  // Dialog close / cancel (Escape) invalidate the active attempt so late callbacks are stale.
-  // End first so the ending attempt's own print() call is the one marked settled.
-  function endAndInvalidate() { for (const c of printCalls) if (c.attemptId === activePrintId && !c.state) c.superseded = true; endSyllabusPrint(); activePrintId += 1; prunePrintCalls(); }
+  // Dialog close / cancel (Escape) end the active attempt and release its own iframe.
+  function endAndInvalidate() { endSyllabusPrint(); activePrintId += 1; setPrintStatus(""); }
   syllabusDlg.addEventListener("close", () => { endAndInvalidate(); restoreFocus(); });
   syllabusDlg.addEventListener("cancel", endAndInvalidate);
 
@@ -418,6 +412,9 @@
     const actions = element("div", null, "wl-actions");
     actions.append(button("Print / Save as PDF", printSyllabus), button("Close", () => syllabusDlg.close()));
     syllabusDlg.append(actions);
+    const printStatus = element("p", "", "wl-print-status");
+    printStatus.setAttribute("aria-live", "polite");
+    syllabusDlg.append(printStatus);
     if (m.doubles.length) {
       syllabusDlg.append(element("h3", "Double features"));
       for (const g of m.doubles) {

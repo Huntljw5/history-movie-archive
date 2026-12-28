@@ -1,28 +1,23 @@
 // MVHC-132 regression tests for the Copilot spot-check findings on PR #20:
 // (1) analytics route pattern must accept every catalog pair P01..P135;
 // (2) a stale afterprint from an earlier print attempt must not clear a newer attempt.
+// PR #20 Round 4 adaptation: the syllabus prints from its own isolated iframe document and
+// syllabus print attempts are serialized, so a newer attempt can only start after the earlier
+// one ended (completion, start-grace timeout, Escape/Close). C4-C8 keep the same guarantee (a
+// stale completion delivered to an earlier attempt's iframe never ends a newer attempt) under
+// that contract; "active" = the newer attempt's own unreleased print iframe exists.
 const { test, expect } = require("@playwright/test");
+const h = require("./print_frame_helpers");
 const origin = "http://127.0.0.1:4173";
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
   await page.clock.install();
-  await page.addInitScript(() => {
-    localStorage.setItem("hwmg.saved", JSON.stringify(["P01"]));
-    window.__printCalls = 0;
-    window.print = function () { window.__printCalls += 1; }; // non-blocking, lifecycle driven by the test
-  });
+  await h.installHarness(page, "manual"); // non-blocking, lifecycle driven by the test
 });
-const hasClass = page => page.evaluate(() => document.body.classList.contains("wl-printing"));
-const fire = (page, ev) => page.evaluate(e => window.dispatchEvent(new Event(e)), ev);
 const route = page => page.evaluate(() => window.goatcounter.path(location.pathname));
-async function setHash(page, h) { await page.evaluate(x => history.replaceState(null, "", "/" + x), h); }
-async function openSyllabus(page) {
-  await page.getByRole("button", { name: "Study Syllabus" }).click();
-  await expect(page.locator("#wlSyllabusDlg")).toBeVisible();
-}
-// Works while print media hides the dialog actions.
-const clickPrint = page => page.evaluate(() => [...document.querySelectorAll("#wlSyllabusDlg button")].find(b => b.textContent.includes("Print")).click());
+async function setHash(page, hh) { await page.evaluate(x => history.replaceState(null, "", "/" + x), hh); }
+const openSyllabus = h.openSyllabus, clickPrint = h.clickPrint;
 
 test("C1. every catalog pair P01..P135 is reported as its canonical #pair route", async ({ page }) => {
   await page.goto("/");
@@ -67,83 +62,103 @@ test("C3. UTM query is left unchanged, analytics is suppressed, and the canonica
   expect(await route(page)).toBe("/#pair=P126");
 });
 
-test("C4. stale afterprint after the newer attempt has seen beforeprint does not clear it", async ({ page }) => {
+test("C4. stale afterprint of attempt 1 does not end attempt 2 (attempt 2 starts after attempt 1 completed)", async ({ page }) => {
   await page.goto("/"); await openSyllabus(page);
   await clickPrint(page);            // attempt 1
-  await fire(page, "beforeprint");   // attempt 1 rendering
+  await h.rememberActive(page, "a1");
+  await h.fireActive(page, "beforeprint"); // attempt 1 rendering
+  await clickPrint(page);            // declined while attempt 1 unresolved (serialized)
+  expect(await h.callCount(page)).toBe(1);
+  expect(await h.printActive(page)).toBe(true);
+  await h.fireActive(page, "afterprint"); // attempt 1 completes
+  expect(await h.printActive(page)).toBe(false);
   await clickPrint(page);            // attempt 2
-  await fire(page, "beforeprint");   // attempt 2 rendering
-  await fire(page, "afterprint");    // stale completion of attempt 1
-  expect(await page.evaluate(() => window.__printCalls)).toBe(2);
-  expect(await hasClass(page)).toBe(true);
+  await h.fireActive(page, "beforeprint"); // attempt 2 rendering
+  await h.fireRemembered(page, "a1", "afterprint"); // stale completion of attempt 1
+  expect(await h.callCount(page)).toBe(2);
+  expect(await h.printActive(page)).toBe(true);
   await page.emulateMedia({ media: "print" });
-  expect(await page.locator("header").evaluate(el => getComputedStyle(el).display)).toBe("none");
-  await fire(page, "afterprint");    // attempt 2 completes
-  expect(await hasClass(page)).toBe(false);
+  expect(await page.locator("header").evaluate(el => getComputedStyle(el).display)).not.toBe("none");
+  await h.fireActive(page, "afterprint"); // attempt 2 completes
+  expect(await h.printActive(page)).toBe(false);
 });
 
-test("C5. newer attempt started while print media is active survives the earlier attempt's afterprint", async ({ page }) => {
+test("C5. attempt 2 started after attempt 1 ended while print media is active survives attempt 1's afterprint", async ({ page }) => {
   await page.goto("/"); await openSyllabus(page);
   await clickPrint(page);
-  await fire(page, "beforeprint");
+  await h.rememberActive(page, "a1");
+  await h.fireActive(page, "beforeprint");
   await page.emulateMedia({ media: "print" });
+  await page.clock.runFor(300);
+  await clickPrint(page);            // declined while attempt 1 unresolved
+  expect(await h.callCount(page)).toBe(1);
+  await page.keyboard.press("Escape"); // end attempt 1 (dialog close)
+  await expect(page.locator("#wlSyllabusDlg")).toBeHidden();
+  expect(await h.printActive(page)).toBe(false);
+  await openSyllabus(page);
   await clickPrint(page);            // attempt 2 inherits active print media
-  await fire(page, "afterprint");    // stale completion of attempt 1
-  expect(await hasClass(page)).toBe(true);
-  expect(await page.locator("header").evaluate(el => getComputedStyle(el).display)).toBe("none");
-  await fire(page, "afterprint");    // attempt 2 completes
-  expect(await hasClass(page)).toBe(false);
+  await h.fireRemembered(page, "a1", "afterprint"); // stale completion of attempt 1
+  await page.clock.runFor(300);
+  expect(await h.printActive(page)).toBe(true);
+  expect(await page.locator("header").evaluate(el => getComputedStyle(el).display)).not.toBe("none");
+  await h.fireActive(page, "afterprint"); // attempt 2 completes
+  expect(await h.printActive(page)).toBe(false);
 });
 
-test("C6. late afterprint of an attempt that timed out does not clear a newer rendering attempt", async ({ page }) => {
+test("C6. late afterprint of an attempt that timed out does not end a newer rendering attempt", async ({ page }) => {
   await page.goto("/"); await openSyllabus(page);
   await clickPrint(page);
+  await h.rememberActive(page, "a1");
   await page.clock.runFor(11000);    // attempt 1 fallback ends it without afterprint
-  expect(await hasClass(page)).toBe(false);
+  expect(await h.printActive(page)).toBe(false);
   await clickPrint(page);            // attempt 2
-  await fire(page, "beforeprint");
-  await fire(page, "afterprint");    // late completion of attempt 1
-  expect(await hasClass(page)).toBe(true);
-  await fire(page, "afterprint");    // attempt 2 completes
-  expect(await hasClass(page)).toBe(false);
+  await h.fireActive(page, "beforeprint");
+  await h.fireRemembered(page, "a1", "afterprint"); // late completion of attempt 1
+  expect(await h.printActive(page)).toBe(true);
+  await h.fireActive(page, "afterprint"); // attempt 2 completes
+  expect(await h.printActive(page)).toBe(false);
 });
 
-test("C7. late afterprint after Escape closed the dialog does not clear a reopened attempt", async ({ page }) => {
+test("C7. late afterprint after Escape closed the dialog does not end a reopened attempt", async ({ page }) => {
   await page.goto("/"); await openSyllabus(page);
   await clickPrint(page);
+  await h.rememberActive(page, "a1");
   await page.clock.runFor(300);
   await page.keyboard.press("Escape");
   await expect(page.locator("#wlSyllabusDlg")).toBeHidden();
   await openSyllabus(page);
   await clickPrint(page);
-  await fire(page, "beforeprint");
-  await fire(page, "afterprint");    // late completion of the cancelled attempt
-  expect(await hasClass(page)).toBe(true);
-  await fire(page, "afterprint");
-  expect(await hasClass(page)).toBe(false);
+  await h.fireActive(page, "beforeprint");
+  await h.fireRemembered(page, "a1", "afterprint"); // late completion of the cancelled attempt
+  expect(await h.printActive(page)).toBe(true);
+  await h.fireActive(page, "afterprint");
+  expect(await h.printActive(page)).toBe(false);
 });
 
-test("C8. an attempt that timed out and never produced afterprint stops blocking later completions", async ({ page }) => {
+test("C8. an attempt that timed out and never produced afterprint stops blocking later attempts", async ({ page }) => {
   await page.goto("/"); await openSyllabus(page);
   await clickPrint(page);
   await page.clock.runFor(11000);    // attempt 1 ends without afterprint, and none ever comes
-  expect(await hasClass(page)).toBe(false);
+  expect(await h.printActive(page)).toBe(false);
   await page.clock.runFor(61000);    // stale window passes
   await clickPrint(page);            // attempt 2
-  await fire(page, "beforeprint");
-  await fire(page, "afterprint");    // attempt 2's own completion
-  expect(await hasClass(page)).toBe(false);
+  expect(await h.callCount(page)).toBe(2);
+  await h.fireActive(page, "beforeprint");
+  await h.fireActive(page, "afterprint"); // attempt 2's own completion
+  expect(await h.printActive(page)).toBe(false);
 });
 
-test("C9. normal page print afterprint with no syllabus print outstanding leaves wl-printing off", async ({ page }) => {
+test("C9. normal page print afterprint with no syllabus print outstanding starts nothing; main-page events never end a syllabus print", async ({ page }) => {
   await page.goto("/"); await openSyllabus(page);
-  await fire(page, "beforeprint");
-  await fire(page, "afterprint");
-  expect(await hasClass(page)).toBe(false);
+  await h.fireMain(page, "beforeprint");
+  await h.fireMain(page, "afterprint");
+  expect(await h.printActive(page)).toBe(false);
   await clickPrint(page);
-  await fire(page, "beforeprint");
-  await fire(page, "afterprint");
-  expect(await hasClass(page)).toBe(false);
-  await fire(page, "afterprint");    // extra stray afterprint
-  expect(await hasClass(page)).toBe(false);
+  await h.fireActive(page, "beforeprint");
+  await h.fireMain(page, "afterprint"); // ordinary main-page completion is not the iframe's
+  expect(await h.printActive(page)).toBe(true);
+  await h.fireActive(page, "afterprint");
+  expect(await h.printActive(page)).toBe(false);
+  await h.fireMain(page, "afterprint"); // extra stray afterprint
+  expect(await h.printActive(page)).toBe(false);
 });

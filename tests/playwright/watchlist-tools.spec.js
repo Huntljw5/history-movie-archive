@@ -106,27 +106,37 @@ test("syllabus, print, exports, and responsive layout", async ({ page, context }
   await expect(page.locator("#wlTools")).toBeVisible();
   await expect(page.locator("header")).toBeVisible();
   await page.emulateMedia({ media: "screen" });
-  // Targeted print: stub window.print() and record the state at the moment it is called.
+  // Targeted print (PR #20 Round 4: printed from an isolated syllabus iframe document). The
+  // iframe's print() is stubbed and records the print document at the moment it is called.
   await page.evaluate(() => {
-    window.print = () => {
-      const shown = sel => document.querySelector(sel).checkVisibility();
-      window.__syllabusPrint = {
-        wlPrinting: document.body.classList.contains("wl-printing"),
-        tools: shown("#wlTools"),
-        header: shown("header"),
-        syllabus: shown("#wlSyllabusDlg"),
-        actions: shown("#wlSyllabusDlg .wl-actions"),
-        linkColor: getComputedStyle(document.querySelector("#wlSyllabusDlg a")).color,
-        printMedia: matchMedia("print").matches
-      };
-      window.dispatchEvent(new Event("beforeprint"));
-      window.dispatchEvent(new Event("afterprint"));
-    };
+    const desc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "contentWindow");
+    Object.defineProperty(HTMLIFrameElement.prototype, "contentWindow", { configurable: true, get() {
+      const w = desc.get.call(this);
+      if (w && !w.__wlPatched) {
+        w.__wlPatched = true;
+        w.print = () => {
+          const d = w.document;
+          const shown = sel => document.querySelector(sel).checkVisibility();
+          window.__syllabusPrint = {
+            frame: !!(w.frameElement && w.frameElement.classList.contains("wl-print-frame")),
+            wlPrinting: document.body.classList.contains("wl-printing"),
+            tools: shown("#wlTools"),
+            header: shown("header"),
+            syllabus: d.body.innerText.includes("Study Syllabus"),
+            actions: !!d.querySelector(".wl-actions, button"),
+            linkColor: getComputedStyle(d.querySelector("a")).color,
+            printMedia: w.matchMedia("print").matches
+          };
+          w.dispatchEvent(new Event("beforeprint"));
+          w.dispatchEvent(new Event("afterprint"));
+        };
+      }
+      return w; } });
   });
   await page.emulateMedia({ media: "print" });
   await dialog.getByRole("button", { name: "Print / Save as PDF" }).click();
   expect(await page.evaluate(() => window.__syllabusPrint)).toEqual({
-    wlPrinting: true, tools: false, header: false, syllabus: true, actions: false,
+    frame: true, wlPrinting: false, tools: true, header: true, syllabus: true, actions: false,
     linkColor: "rgb(0, 0, 0)", printMedia: true
   });
   await expect(page.locator("body")).not.toHaveClass(/wl-printing/);

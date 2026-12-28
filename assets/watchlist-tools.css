@@ -16,3 +16,9 @@
   body.wl-printing #wlSyllabusDlg a { color: black; }
   body.wl-printing .wl-entry { break-inside: avoid; }
 }
+#wlSyllabusDlg .wl-print-status { margin: .25rem 0; }
+#wlSyllabusDlg .wl-print-status:empty { display: none; }
+/* PR #20 Round 4: the isolated syllabus print iframe is never part of a main-page print. */
+@media print {
+  body > iframe.wl-print-frame { display: none !important; }
+}
