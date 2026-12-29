@@ -116,6 +116,8 @@ one audit, each URL and trailer-check mode is requested once and the result
 is reused for every field that cites it. On systems with libpsl, its public suffix list determines
 registrable domains; without it the auditor conservatively compares exact
 hosts after removing `www.`, so other same-domain subdomains may be flagged.
+Deprecated IPv6 site-local addresses (`fec0::/10`) are rejected even though
+Python reports them as global. Live checks remain disabled.
 
 Exit status: `0` means no FAIL findings; `1` means one or more FAIL findings
 (dead source/trailer, suspected hijack, missing/escaping/invalid poster,
@@ -135,18 +137,43 @@ before any report or subdirectory is created there. Both reports are first writt
 to that descriptor, flushed, and given mode `0600` (owner read/write only) with `os.fchmod` on the
 open file descriptor (never by path name). The previous reports are copied
 aside first; then each new report is moved into place with `os.replace`
-relative to the descriptor. If writing fails, the previous report files are
-left unchanged and no temporary files remain. If the second replace fails
-after the first succeeded, the first report is rolled back to its previous
-state (or removed if it did not exist before), so the `.md` and `.json`
-reports are never left as a mix of old and new files. If that rollback itself
-fails, the saved copy of the previous report is kept as
-`.audit-links.md.recovery` or `.audit-links.json.recovery` (mode `0600`)
-instead of being deleted, so it can be restored by hand. Temporary report
-files are closed as soon as they are written, so repeated writes do not leak
-file descriptors. If checking the `posters` directory fails for any reason
-other than it not existing (for example a permission error), the write is
-refused. Still use a dedicated output directory.
+relative to the descriptor.
+
+Failure behavior, stated with its limits:
+
+- If writing fails before any report is moved into place, the previous
+  report files are left unchanged and the temporary files are removed.
+- If the second replace fails after the first succeeded, the first report is
+  rolled back to its previous state (or removed if it did not exist before),
+  so the `.md` and `.json` reports are not left as a mix of old and new
+  files.
+- If that rollback itself fails, the saved copy of the previous report is
+  kept as `.audit-links.md.recovery.<random>` or
+  `.audit-links.json.recovery.<random>` (mode `0600`) instead of being
+  deleted, so it can be restored by hand. In that case the pair can be left
+  as a mix of old and new files, and the error is reported (exit 2).
+- Recovery files get a new random suffix each time and are created without
+  replacing an existing file, so a recovery file left by an earlier failed
+  run is never overwritten. If a recovery file cannot be created, the copy
+  stays under its private `.audit-links.<ext>.bak.<random>.tmp` name.
+- If the directory sync after both reports were moved into place fails, the
+  new reports may already be visible but it is uncertain what is durable.
+  The write is reported as failed (exit 2), and the copies of the previous
+  reports are kept as recovery files rather than deleted.
+- Recovery files are not removed automatically; review and delete them by
+  hand once the reports are restored or no longer needed.
+
+These steps do not make the pair crash-safe or power-loss-safe. Temporary
+report files are closed as soon as they are written, so repeated writes do
+not leak file descriptors. If checking the `posters` directory fails for any
+reason other than it not existing (for example a permission error), the
+write is refused.
+
+**Concurrent runs are not supported.** Two audits writing to the same output
+directory at the same time can interleave replacements, mix report pairs, or
+have one run's rollback overwrite the other run's report. Use a separate,
+dedicated output directory for each run, and do not run audits in parallel
+against the same directory.
 
 URLs in reports are redacted with an allowlist, on the safest path: in both
 `audit-links.md` and `audit-links.json`, in `url`, in `final_url`, and in
@@ -164,6 +191,12 @@ URLs inside `detail` (absolute `https://...` and protocol-relative
   (`?TEST-MARK=1`), is replaced, together with its value, with `REDACTED`.
   A name whose decoded form contains a known credential prefix is also
   replaced as a whole, even if it contains a sensitive word such as `key`.
+  A name that contains a sensitive word but is not a conventional sensitive
+  name (for example `secret-TEST-MARK` or `key_TEST-MARK`) may carry a secret
+  in the name itself, so the whole parameter is replaced with `REDACTED`.
+  Conventional sensitive names such as `token`, `api_key`, `access_token`,
+  `session`, `signature` and `X-Amz-Signature` are kept, with their values
+  redacted.
 - **Values under allowed names are checked too.** A value under a diagnostic
   name is kept only if its decoded form fully matches the recognized shape
   for that name (`DIAGNOSTIC_VALUE_SHAPES`, or the generic shapes in
@@ -178,6 +211,15 @@ URLs inside `detail` (absolute `https://...` and protocol-relative
   `sk_live_`, `xoxb-`), when it looks like a hex or opaque token, or when a
   path segment inside it looks secret-like (for example
   `?file=/reset/TEST-MARK`).
+  It is also replaced when it is uppercase token-shaped, that is,
+  uppercase/digit groups joined by `-` or `_`, such as `?v=TEST-MARK12`,
+  `?list=TEST-MARK-ABC` or `?tag=TEST-MARK-20`. The exceptions are the
+  Amazon placeholder tag `YOURTAG-20` (any case) and short catalog ids such
+  as `T1_60`. An uppercase YouTube video id with a `-` or `_`, such as
+  `YENUNSKOQ-M`, has the same shape and is redacted too. Limit: a mixed-case
+  value that fits an allowed shape, such as an 11-character YouTube id
+  shape, cannot be told apart from a mixed-case token of the same shape, so
+  it is kept. This is a heuristic, not a secret-management boundary.
 - The value of every parameter whose name is not on the allowlist is
   replaced with `REDACTED`, including unknown or free-form names such as
   `q`. A parameter whose name looks sensitive (for example `token`,
@@ -188,6 +230,13 @@ URLs inside `detail` (absolute `https://...` and protocol-relative
 - Nested URLs such as the YouTube oEmbed `url=` parameter are redacted
   recursively, at most two levels deep; a deeper nested URL is replaced as a
   whole with `REDACTED`.
+  This also applies to nested URLs in `;` matrix parameters, including
+  nested URLs written with raw slashes, and the depth is counted across both
+  kinds of nesting. A nested value is decoded only until it looks like a
+  URL, so separators that belong to the nested URL are not mistaken for
+  outer separators.
+- Root-relative paths such as `/reset/TEST-MARK`, in `url`, `final_url` or
+  `detail`, are redacted like relative paths such as `reset/TEST-MARK`.
 - Credentials in the URL (`user:password@host`) and bare fragments are
   replaced with `REDACTED`; fragments written as parameters, such as
   `#page=3`, follow the same rules as query parameters.

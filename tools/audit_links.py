@@ -168,7 +168,11 @@ def public_addresses(host, port, resolver=socket.getaddrinfo):
         ip = ipaddress.ip_address(address)
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
             ip = ip.ipv4_mapped
-        if not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+        # Deprecated IPv6 site-local addresses (fec0::/10) report is_global in
+        # Python, so they are rejected explicitly.
+        site_local = isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local
+        if (not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_unspecified
+                or site_local):
             raise ValueError("host resolves to a non-public address")
         addresses.append(address)
     if not addresses:
@@ -463,6 +467,23 @@ DIAGNOSTIC_QUERY_NAMES = frozenset({
 # of at most 20 characters. Any other name, such as a secret pasted where a
 # name belongs ("?TEST-MARK=1"), is replaced together with its value.
 PLAIN_PARAMETER_NAME = re.compile(r"[a-z][a-z0-9_.\-]{0,19}")
+# Conventional sensitive parameter names, which are kept (their values are
+# redacted). A name that contains a sensitive word but is not one of these,
+# such as "secret-TEST-MARK" or "key_TEST-MARK", may carry a secret in the
+# name itself, so the whole parameter is replaced with REDACTED.
+KNOWN_SENSITIVE_QUERY_NAMES = frozenset({
+    "token", "tokens", "access_token", "access-token", "accesstoken",
+    "refresh_token", "id_token", "auth_token", "api_token", "csrf_token",
+    "authenticity_token", "key", "api_key", "api-key", "apikey", "apikeyid",
+    "access_key", "secret_key", "private_key", "awsaccesskeyid",
+    "x-amz-credential", "x-amz-signature", "x-amz-security-token",
+    "auth", "authorization", "auth_token", "session", "sessions", "sessionid",
+    "session_id", "session-id", "sessid", "phpsessid", "jsessionid", "sid",
+    "secret", "client_secret", "client-secret", "sig", "signature", "sign",
+    "password", "passwd", "pass", "pwd", "credential", "credentials",
+    "cookie", "cookies", "jwt", "bearer", "nonce", "otp", "ticket", "oauth",
+    "oauth_token", "saml", "samlresponse", "csrf", "xsrf",
+})
 # Recognized shapes for values under diagnostic names. A value under an
 # allowed name is kept only if its decoded form fully matches the shape for
 # that name; otherwise it is replaced with REDACTED, because an allowed name
@@ -550,7 +571,7 @@ def _secret_like_segment(segment):
       more uppercase/digit groups with "-" or "_" (for example "TEST-MARK"),
       unless it starts with a digit (catalog ids such as
       "19853-THE-FALL-OF-THE-ROMAN-EMPIRE");
-    - contains an unbroken run of 32 or more letters, digits, "-" or "_" that
+    - contains an unbroken run of 24 or more letters, digits, "-" or "_" that
       mixes uppercase, lowercase and digits and is not a readable word
       sequence (no "-" or "_" separated word of four or more lowercase
       letters).
@@ -584,13 +605,37 @@ def _contains_secret_prefix(text):
     return bool(_SECRET_PREFIX_ANYWHERE.search(_fully_unquote(text)))
 
 
-def _secret_like_value(value):
+# Diagnostic values that are uppercase token-shaped but are ordinary catalog
+# or reviewed values: the Amazon placeholder tag (any case), and short
+# catalog ids such as "T1_60".
+_PLACEHOLDER_TAG_VALUE = re.compile(r"yourtag-20", re.IGNORECASE)
+_SHORT_CATALOG_ID = re.compile(r"T[0-9]+_[0-9]+")
+
+
+def _uppercase_token_value(name, decoded):
+    """True when a diagnostic value is uppercase/digit groups joined by "-" or
+    "_" (for example "TEST-MARK12", "TEST-MARK-ABC", "TEST-MARK-20"), unless it
+    is the Amazon placeholder tag or a short catalog id. Such a value has the
+    same shape as a token, so it is redacted on the safest path."""
+    if not (_UPPER_TOKEN_SEGMENT.fullmatch(decoded) and re.search(r"[A-Z]", decoded)):
+        return False
+    if name == "tag" and _PLACEHOLDER_TAG_VALUE.fullmatch(decoded):
+        return False
+    if _SHORT_CATALOG_ID.fullmatch(decoded):
+        return False
+    return True
+
+
+def _secret_like_value(value, name=None):
     """True when a decoded query value, or any path segment inside it, looks
-    like a secret or token, or contains a known credential prefix."""
+    like a secret or token, or contains a known credential prefix. Under a
+    diagnostic name, an uppercase token-shaped value also counts."""
     decoded = _fully_unquote(value).strip()
     if _contains_secret_prefix(decoded):
         return True
     if _secret_like_segment(decoded) and not _UPPER_TOKEN_SEGMENT.fullmatch(decoded):
+        return True
+    if name is not None and _uppercase_token_value(name, decoded):
         return True
     # Path segments inside the value, for example file=/reset/SECRET-NAME.
     if "/" in decoded:
@@ -598,32 +643,68 @@ def _secret_like_value(value):
     return False
 
 
-def _redact_path(path):
-    """Redact secret-like segments and ";name=value" matrix parameters in a path."""
+def _redact_path(path, depth=0):
+    """Redact secret-like segments and ";name=value" matrix parameters in a path.
+
+    depth is the nested-URL depth of the URL that contains this path, and is
+    passed on to matrix parameters so nested URLs inside them count toward
+    the same depth limit."""
+    segments = path.split("/")
     out = []
-    for segment in path.split("/"):
+    index = 0
+    while index < len(segments):
+        segment = segments[index]
         head, sep, matrix = segment.partition(";")
         if _secret_like_segment(head):
             head = REDACTED
+        if sep and matrix and _matrix_value_cut_by_slash(matrix, segments[index + 1:]):
+            # A nested URL written with raw slashes inside a matrix parameter
+            # (for example ";url=https://host/...") is split across path
+            # segments. Join the rest of the path back into the matrix so the
+            # nested URL is redacted as a whole, with the depth carried on.
+            matrix = "/".join([matrix] + segments[index + 1:])
+            segment = head + sep + redact_query(matrix, depth)
+            out.append(segment)
+            break
         if sep:
-            segment = head + sep + (redact_query(matrix) if matrix else matrix)
+            segment = head + sep + (redact_query(matrix, depth) if matrix else matrix)
         else:
             segment = head
         out.append(segment)
+        index += 1
     return "/".join(out)
 
 
-def _redact_base(base):
+def _matrix_value_cut_by_slash(matrix, rest):
+    """True when a matrix parameter's value is a nested URL whose "//" was
+    split by the path's "/" splitting, so the following segments belong to it."""
+    if not rest:
+        return False
+    last = re.split(r"[;&]", matrix)[-1]
+    _, sep, value = last.partition("=")
+    if not sep:
+        return False
+    decoded = _fully_unquote(value).strip()
+    if re.fullmatch(r"(?:https?:)?", decoded, re.IGNORECASE) and rest[0] == "":
+        # "https:" + "/" + "/host..." (the empty segment is between the slashes).
+        return True
+    return False
+
+
+def _redact_base(base, depth=0):
     """Redact credentials (userinfo) in the authority, and secret-like path
-    segments and matrix parameters in the path, of a URL without a query."""
+    segments and matrix parameters in the path, of a URL without a query.
+    A root-relative path such as "/reset/..." is redacted like a relative
+    path."""
     match = _SCHEME.match(base)
     if base.startswith("//"):
         prefix, rest = "//", base[2:]
     elif match and match.group(2).startswith("//"):
         prefix, rest = match.group(1) + "//", match.group(2)[2:]
-    elif not match and ":" not in base and not base.startswith("/"):
-        # A relative catalog path, such as a poster path.
-        return _redact_path(base)
+    elif not match and ":" not in base:
+        # A relative catalog path, such as a poster path, or a root-relative
+        # path such as "/reset/...".
+        return _redact_path(base, depth)
     else:
         return base
     cuts = [i for i in (rest.find("/"), rest.find("?"), rest.find("#")) if i != -1]
@@ -631,15 +712,35 @@ def _redact_base(base):
     authority, tail = rest[:end], rest[end:]
     if "@" in authority:
         authority = REDACTED + "@" + authority.rsplit("@", 1)[1]
-    return prefix + authority + _redact_path(tail)
+    return prefix + authority + _redact_path(tail, depth)
 
 
 def _looks_like_nested_url(value):
     return bool(_NESTED_SCHEME.match(_fully_unquote(value).strip()))
 
 
+def _unquote_to_nested_url(value):
+    """Decode a nested-URL value only until it looks like a URL.
+
+    Decoding further would also decode separators ("%3B", "%3F", "%26") that
+    belong to the nested URL, and those decoded separators would then be split
+    as if they belonged to the outer URL, losing the nested depth. Inner
+    encodings are decoded again, the same way, when the nested URL itself is
+    inspected.
+    """
+    text = value
+    for _ in range(3):
+        if _NESTED_SCHEME.match(text.strip()):
+            return text
+        decoded = unquote_plus(text)
+        if decoded == text:
+            break
+        text = decoded
+    return text
+
+
 def _redact_nested(key, sep, value, depth):
-    nested = _fully_unquote(value)
+    nested = _unquote_to_nested_url(value)
     if nested.startswith("//"):
         nested = "https:" + nested
     if depth >= MAX_NESTED_URL_DEPTH:
@@ -692,6 +793,10 @@ def redact_query(query, depth=0):
             # The name itself carries a credential, even if it also looks
             # like a sensitive name such as api_key_....
             pieces.append(REDACTED)
+        elif SENSITIVE_QUERY_NAME.search(name) and name not in KNOWN_SENSITIVE_QUERY_NAMES:
+            # Sensitive-looking name with extra text, for example
+            # "secret-TEST-MARK": the name itself may be the secret.
+            pieces.append(REDACTED)
         elif SENSITIVE_QUERY_NAME.search(name):
             pieces.append(key + sep + (REDACTED if value else value))
         elif not _kept_name(key, name):
@@ -706,7 +811,7 @@ def redact_query(query, depth=0):
         elif name == "url":
             # "url" is diagnostic only as a nested-URL carrier.
             pieces.append(key + sep + REDACTED)
-        elif _diagnostic_value_ok(name, value) and not _secret_like_value(value):
+        elif _diagnostic_value_ok(name, value) and not _secret_like_value(value, name):
             pieces.append(piece)
         else:
             pieces.append(key + sep + REDACTED)
@@ -735,7 +840,7 @@ def redact_url(url, depth=0):
     # The fragment starts at the first "#", even when a "?" comes after it.
     before, hash_sep, fragment = url.partition("#")
     base, sep, query = before.partition("?")
-    out = _redact_base(base)
+    out = _redact_base(base, depth)
     if sep:
         out += "?" + redact_query(query, depth)
     if hash_sep:
@@ -744,7 +849,8 @@ def redact_url(url, depth=0):
 
 
 # Relative paths written in text, such as "posters/example.jpg".
-RELATIVE_PATH_IN_TEXT = re.compile(r"(?<![\w./:@-])(?:[A-Za-z0-9._~%-]+/)+[A-Za-z0-9._~%-]+")
+RELATIVE_PATH_IN_TEXT = re.compile(
+    r"(?<![\w./:@-])/?(?:[A-Za-z0-9._~%-]+/)+[A-Za-z0-9._~%-]+")
 
 
 def redact_text(text):
@@ -1022,6 +1128,29 @@ def _unlink_at(dir_fd, name):
         pass
 
 
+def _keep_as_recovery(dir_fd, backup, name):
+    """Move a backup copy to a new, unique recovery name without replacing any
+    existing file, and return that name.
+
+    The name is ".{name}.recovery.{random}", so a recovery file left by an
+    earlier failed run is never overwritten. os.link fails with
+    FileExistsError if the new name already exists; if linking is not
+    possible, the backup simply stays under its private ".bak." name. Returns
+    None only if the backup can no longer be found.
+    """
+    for _ in range(100):
+        recovery = f".{name}.recovery.{secrets.token_hex(8)}"
+        try:
+            os.link(backup, recovery, src_dir_fd=dir_fd, dst_dir_fd=dir_fd, follow_symlinks=False)
+        except FileExistsError:
+            continue
+        except OSError:
+            return backup
+        _unlink_at(dir_fd, backup)
+        return recovery
+    return backup
+
+
 def write_reports(output_dir, root, inputs, contents):
     output_dir = Path(output_dir)
     # resolve() follows symlinks before collapsing "..", so it is only a first
@@ -1090,15 +1219,23 @@ def write_reports(output_dir, root, inputs, contents):
                         _unlink_at(dir_fd, name)
                 except OSError:
                     if backup is not None:
-                        recovery = f".{name}.recovery"
-                        try:
-                            os.replace(backup, recovery, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-                            backups[name] = recovery
-                        except OSError:
-                            pass
+                        kept = _keep_as_recovery(dir_fd, backup, name)
+                        if kept is not None:
+                            backups[name] = kept
                         keep_backups.add(backups[name])
             raise
-        os.fsync(dir_fd)
+        try:
+            os.fsync(dir_fd)
+        except OSError:
+            # The new reports are already in place, but the directory sync
+            # failed, so it is uncertain what is durable. Keep the copies of
+            # the previous reports as recovery files instead of deleting them.
+            for name, backup in list(backups.items()):
+                kept = _keep_as_recovery(dir_fd, backup, name)
+                if kept is not None:
+                    backups[name] = kept
+                keep_backups.add(backups[name])
+            raise
     finally:
         for temporary, _ in temps:
             _unlink_at(dir_fd, temporary)

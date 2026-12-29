@@ -1730,7 +1730,10 @@ def test_failed_rollback_keeps_recovery_copy_of_previous_report(tmp_path, monkey
         auditor.write_reports(output, tmp_path, [], ("new markdown\n", "new json\n"))
     monkeypatch.undo()
     assert _open_fds() <= before  # a leak would add descriptors
-    recovery = output / ".audit-links.md.recovery"
+    recoveries = sorted(output.glob(".audit-links.md.recovery*"))
+    assert len(recoveries) == 1
+    recovery = recoveries[0]
+    assert recovery.name.startswith(".audit-links.md.recovery.")
     assert recovery.read_text() == "old markdown\n"
     assert recovery.stat().st_mode & 0o777 == 0o600
     assert (output / "audit-links.json").read_text() == "old json\n"
@@ -1793,3 +1796,207 @@ def test_credential_embedded_in_parameter_name_redacts_whole_parameter(url):
         assert "xoxb-1234567890" not in text
     assert auditor.redact_url(url).count("REDACTED") >= 1
     assert "ghp_" not in auditor.redact_url(url) and "github_pat_" not in auditor.redact_url(url)
+
+
+# Round 6: Dot #179 follow-up (synthetic markers only).
+@pytest.mark.parametrize("url", [
+    "https://example.invalid/a?secret-TEST-MARK=1",
+    "https://example.invalid/a?key_TEST-MARK=1",
+    "https://example.invalid/a?token_TEST-MARK=1",
+    "https://example.invalid/a?auth-TEST-MARK=1",
+    "https://example.invalid/a?secret%2DTEST-MARK=1",
+    "https://example.invalid/a?SECRET-TEST-MARK=1",
+    "https://example.invalid/p;secret-TEST-MARK=1",
+    "https://example.invalid/a#key_TEST-MARK=1",
+    "https://example.invalid/a?v=1&password.TEST-MARK=x",
+])
+def test_sensitive_word_with_extra_text_in_parameter_name_is_redacted(url):
+    _assert_marker_absent_everywhere(url)
+
+
+def test_conventional_sensitive_parameter_names_are_still_shown():
+    for param in ("token", "access_token", "api_key", "key", "auth", "session",
+                  "sessionid", "secret", "sig", "signature", "password", "X-Amz-Signature"):
+        url = f"https://example.invalid/a?{param}=SECRET123&tag=YOURTAG-20"
+        assert auditor.redact_url(url) == f"https://example.invalid/a?{param}=REDACTED&tag=YOURTAG-20"
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.invalid/a?v=TEST-MARK12",
+    "https://example.invalid/a?list=TEST-MARK-ABC",
+    "https://example.invalid/a?tag=TEST-MARK-20",
+    "https://example.invalid/a?v=%54EST-MARK12",
+    "https://example.invalid/a?list=TEST_MARK_ABC",
+    "https://example.invalid/a?id=TEST-MARK-1",
+    "https://example.invalid/a?utm_campaign=TEST-MARK-ABC",
+    "https://example.invalid/a#list=TEST-MARK-ABC",
+    "https://example.invalid/p;v=TEST-MARK12",
+])
+def test_uppercase_token_shaped_values_under_allowed_names_are_redacted(url):
+    _assert_marker_absent_everywhere(url)
+
+
+def test_reviewed_uppercase_controls_are_kept():
+    for url in ("https://www.amazon.com/dp/B000?tag=YOURTAG-20",
+                "https://www.amazon.com/dp/B000?tag=yourtag-20",
+                "https://example.invalid/a?mode=VIEW&entry=CH045&pageId=T1_60",
+                "https://www.youtube.com/watch?v=abcdefghijk&t=30"):
+        assert auditor.redact_url(url) == url
+
+
+@pytest.mark.parametrize("value", [
+    "/reset/TEST-MARK",
+    "/reset/TEST-MARK/x",
+    "/reset/%54EST-MARK",
+    "/h/0123456789abcdef0123456789abcdef",
+])
+def test_root_relative_paths_are_redacted_like_relative_paths(value):
+    marker = "0123456789abcdef0123456789abcdef" if "0123" in value else "TEST-MARK"
+    redacted = auditor.redact_url(value)
+    assert marker not in redacted and "REDACTED" in redacted
+    for overrides in ({"url": value}, {"final_url": value}, {"detail": value},
+                      {"detail": "missing " + value}):
+        markdown, encoded = _both_reports(**overrides)
+        assert marker not in markdown and marker not in encoded, overrides
+
+
+def test_root_relative_ordinary_paths_are_kept():
+    for value in ("/posters/hw_12_years_a_slave_2013.jpg", "/docs/index.html"):
+        assert auditor.redact_url(value) == value
+        assert auditor.redact_text("see " + value) == "see " + value
+
+
+def _chain(kinds, inner):
+    from urllib.parse import quote
+    value = inner
+    for i, kind in enumerate(kinds):
+        sep = ";" if kind == "m" else "?"
+        value = f"https://n{i}.invalid/p{sep}url=" + quote(value, safe="")
+    return value
+
+
+@pytest.mark.parametrize("kinds", ["mmm", "mmmm", "qmq", "mqq", "mmq", "qmm", "mqm"])
+def test_nested_urls_in_matrix_parameters_count_toward_depth_limit(kinds):
+    # A plain nested path is dropped as a whole once it is deeper than the
+    # two-level limit, whether the nesting goes through "?" or ";" parameters.
+    inner = "https://deep.invalid/plain/TESTMARKPLAIN"
+    _assert_marker_absent_everywhere(_chain(kinds, inner), "TESTMARKPLAIN")
+    assert "TESTMARKPLAIN" not in auditor.redact_url(_chain("qqq", inner))
+
+
+def test_nested_urls_in_matrix_parameters_within_depth_are_still_redacted():
+    _assert_marker_absent_everywhere(_chain("mm", "https://deep.invalid/p;token=TEST-MARK"))
+    _assert_marker_absent_everywhere(_chain("mm", "https://deep.invalid/reset/TEST-MARK"))
+    oembed = "https://www.youtube.com/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dabcdefghijk&format=json"
+    assert auditor.redact_url(oembed) == oembed
+
+
+def test_secret_segment_docstring_matches_regex_threshold():
+    assert auditor._OPAQUE_RUN.pattern == "[A-Za-z0-9_-]{24,}"
+    assert "24 or more" in auditor._secret_like_segment.__doc__
+    assert "32 or more" not in auditor._secret_like_segment.__doc__
+
+
+def _failing_rollback_run(output, root, monkeypatch, old_markdown):
+    (output / "audit-links.md").write_text(old_markdown)
+    (output / "audit-links.json").write_text("old json\n")
+    real_replace = os.replace
+
+    def failing_replace(src, dst, *args, **kwargs):
+        src_name, dst_name = str(src), str(dst)
+        if dst_name == "audit-links.json" and ".bak." not in src_name:
+            raise OSError("simulated failure of the second replace")
+        if dst_name == "audit-links.md" and ".bak." in src_name:
+            raise OSError("simulated rollback failure")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(auditor.os, "replace", failing_replace)
+    try:
+        with pytest.raises(OSError):
+            auditor.write_reports(output, root, [], ("new markdown\n", "new json\n"))
+    finally:
+        monkeypatch.undo()
+
+
+def test_recovery_files_from_earlier_failed_runs_are_never_overwritten(tmp_path, monkeypatch):
+    output = tmp_path / "out"
+    output.mkdir()
+    _failing_rollback_run(output, tmp_path, monkeypatch, "first generation\n")
+    _failing_rollback_run(output, tmp_path, monkeypatch, "second generation\n")
+    recoveries = sorted(p for p in output.iterdir() if p.name.startswith(".audit-links.md.recovery"))
+    assert len(recoveries) == 2
+    assert sorted(p.read_text() for p in recoveries) == ["first generation\n", "second generation\n"]
+    assert all(p.stat().st_mode & 0o777 == 0o600 for p in recoveries)
+
+
+def test_recovery_name_collision_does_not_replace_existing_file(tmp_path, monkeypatch):
+    output = tmp_path / "out"
+    output.mkdir()
+    existing = output / (".audit-links.md.recovery." + "0" * 16)
+    existing.write_text("earlier recovery\n")
+    # Every random suffix collides with the existing recovery file.
+    monkeypatch.setattr(auditor.secrets, "token_hex", lambda n: "0" * (2 * n))
+    (output / "audit-links.md").write_text("new recovery\n")
+    (output / "audit-links.json").write_text("old json\n")
+    real_replace = os.replace
+
+    def failing_replace(src, dst, *args, **kwargs):
+        src_name, dst_name = str(src), str(dst)
+        if dst_name == "audit-links.json" and ".bak." not in src_name:
+            raise OSError("simulated failure of the second replace")
+        if dst_name == "audit-links.md" and ".bak." in src_name:
+            raise OSError("simulated rollback failure")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(auditor.os, "replace", failing_replace)
+    with pytest.raises(OSError):
+        auditor.write_reports(output, tmp_path, [], ("new markdown\n", "new json\n"))
+    monkeypatch.undo()
+    assert existing.read_text() == "earlier recovery\n"
+    others = [p for p in output.iterdir() if p != existing and p.read_text() == "new recovery\n"]
+    assert others, sorted(p.name for p in output.iterdir())
+
+
+def test_directory_sync_failure_after_publish_keeps_previous_reports(tmp_path, monkeypatch):
+    output = tmp_path / "out"
+    output.mkdir()
+    (output / "audit-links.md").write_text("old markdown\n")
+    (output / "audit-links.json").write_text("old json\n")
+    real_fsync = os.fsync
+
+    def failing_dir_fsync(fd):
+        if os.path.isdir(f"/proc/self/fd/{fd}"):
+            raise OSError(5, "simulated directory sync failure")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(auditor.os, "fsync", failing_dir_fsync)
+    with pytest.raises(OSError):
+        auditor.write_reports(output, tmp_path, [], ("new markdown\n", "new json\n"))
+    monkeypatch.undo()
+    kept = {p.read_text() for p in output.iterdir()
+            if p.name.startswith(".audit-links.md.recovery") or p.name.startswith(".audit-links.json.recovery")}
+    assert kept == {"old markdown\n", "old json\n"}
+    assert not [p for p in output.iterdir() if p.name.endswith(".tmp")]
+
+
+@pytest.mark.parametrize("address", ["fec0::1", "feff::1", "FECO::abcd"])
+def test_ipv6_site_local_addresses_are_rejected_by_live_guard(address):
+    def resolver(host, port, **kwargs):
+        return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", (address, port))]
+
+    with pytest.raises(ValueError):
+        auditor.public_addresses("example.invalid", 443, resolver=resolver)
+
+
+def test_public_ipv6_address_is_still_accepted_by_live_guard():
+    def resolver(host, port, **kwargs):
+        return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:4700:4700::1111", port))]
+
+    assert auditor.public_addresses("example.invalid", 443, resolver=resolver) == ["2606:4700:4700::1111"]
+
+
+def test_readme_documents_recovery_limits_and_no_concurrent_runs():
+    readme = (Path(auditor.__file__).resolve().parent / "README_AUDIT_LINKS.md").read_text()
+    assert "Concurrent runs" in readme and "not supported" in readme
+    assert ".recovery.<random>" in readme
+    assert "directory sync" in readme
