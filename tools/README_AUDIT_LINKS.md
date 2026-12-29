@@ -135,11 +135,20 @@ state (or removed if it did not exist before), so the `.md` and `.json`
 reports are never left as a mix of old and new files. Still use a dedicated
 output directory.
 
-Query strings in reports are redacted: in both `audit-links.md` and
-`audit-links.json`, the value of any query parameter whose name looks
-sensitive (for example `token`, `key`, `api_key`, `auth`, `session`,
-`secret`, `sig`, `signature`, `password`, or `credential`) is replaced with
-`REDACTED` in `url`, in `final_url`, and in URLs inside `detail`. Nested URLs
-such as the YouTube oEmbed `url=` parameter are redacted the same way.
-Diagnostic parameters such as the affiliate `tag` and the YouTube video id
-`v` are kept. Affiliate checks run on the original URLs before redaction.
+URLs in reports are redacted with an allowlist: in both `audit-links.md` and
+`audit-links.json`, in `url`, in `final_url`, and in URLs inside `detail`,
+only the values of known diagnostic query parameters are kept (for example
+the affiliate `tag`, the YouTube video id `v` and `t`, `utm_*`, `page`, and
+the other names listed in `DIAGNOSTIC_QUERY_NAMES`). The value of every other
+parameter is replaced with `REDACTED`, including unknown or free-form names
+such as `q`. A parameter whose name looks sensitive (for example `token`,
+`key`, `api_key`, `auth`, `session`, `secret`, `sig`, `signature`,
+`password`, or `credential`) is always redacted, even when its value is
+itself a URL. Parameters separated by `;` are treated like those separated
+by `&`. Nested URLs such as the YouTube oEmbed `url=` parameter are redacted
+recursively, at most two levels deep; a deeper nested URL that carries a
+query, fragment, or credentials is replaced with `REDACTED`. Credentials in
+the URL (`user:password@host`) and bare fragments are replaced with
+`REDACTED`; fragments written as parameters, such as `#page=3`, follow the
+same allowlist. Path segments are not redacted. Affiliate checks run on the
+original URLs before redaction.

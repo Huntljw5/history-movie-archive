@@ -435,47 +435,146 @@ def affiliate(url, strict):
 
 
 REDACTED = "REDACTED"
-# Query parameter values are redacted in reports when the parameter name looks
-# sensitive: token, key, auth, session, secret, signature, password, credential,
-# and similar. Diagnostic parameters such as the affiliate "tag" and YouTube "v"
-# are kept as they are.
+# Reports keep only the values of known diagnostic query parameters (an
+# allowlist). The value of every other parameter, including names that merely
+# look harmless, is replaced with REDACTED, so a secret under an unknown or
+# free-form name (for example "q") never reaches a report. Names that look
+# sensitive are always redacted, even if they were ever added to the allowlist.
 SENSITIVE_QUERY_NAME = re.compile(
     r"token|key|auth|sess|secret|sig|passw|pwd|cred|cookie|jwt|bearer|nonce|otp"
     r"|ticket|oauth|saml|csrf|xsrf|sid",
     re.IGNORECASE)
+# Diagnostic parameters seen in the catalog (affiliate "tag", YouTube "v" and
+# "t", page anchors, utm_* campaign labels, and similar) plus the oEmbed
+# "url"/"format" parameters. "url" is not emitted as-is: a nested URL is
+# redacted recursively, and any other value under "url" is redacted.
+DIAGNOSTIC_QUERY_NAMES = frozenset({
+    "v", "t", "tag", "format", "url", "feature", "list", "index",
+    "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term",
+    "id", "cxt", "lang", "review", "pageid", "entry", "reviewcat", "inline",
+    "width", "login", "film", "dl", "f", "page", "ps", "cid", "lid",
+    "arti_id", "blbdcomcd", "mode", "pagerowsize", "seq", "articleid",
+    "pageindex", "licensetype", "file",
+})
+# Nested URLs (oEmbed ?url=) are followed at most this many levels deep.
+MAX_NESTED_URL_DEPTH = 2
 URL_IN_TEXT = re.compile(r"https?://[^\s\`<>\"']+", re.IGNORECASE)
+_SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*:)(.*)$", re.DOTALL)
+_NESTED_SCHEME = re.compile(r"^(?:https?:)?//", re.IGNORECASE)
+
+
+def _fully_unquote(text, rounds=3):
+    """Decode percent-encoding a few times, so double-encoded names and nested
+    URLs are classified by what they decode to. Used for decisions only."""
+    for _ in range(rounds):
+        decoded = unquote_plus(text)
+        if decoded == text:
+            break
+        text = decoded
+    return text
+
+
+def _split_fragment(text):
+    head, sep, fragment = text.partition("#")
+    return head, sep, fragment
+
+
+def _redact_base(base):
+    """Redact credentials (userinfo) in the authority of a URL without a query."""
+    match = _SCHEME.match(base)
+    if not match or not match.group(2).startswith("//"):
+        return base
+    scheme, rest = match.group(1), match.group(2)[2:]
+    cuts = [i for i in (rest.find("/"), rest.find("?"), rest.find("#")) if i != -1]
+    end = min(cuts) if cuts else len(rest)
+    authority, tail = rest[:end], rest[end:]
+    if "@" in authority:
+        authority = REDACTED + "@" + authority.rsplit("@", 1)[1]
+    return scheme + "//" + authority + tail
+
+
+def _looks_like_nested_url(value):
+    return bool(_NESTED_SCHEME.match(_fully_unquote(value).strip()))
+
+
+def _redact_nested(key, sep, value, depth):
+    nested = _fully_unquote(value)
+    if nested.startswith("//"):
+        nested = "https:" + nested
+    if depth >= MAX_NESTED_URL_DEPTH:
+        # Fail closed: too deep to inspect, so drop the nested value unless it
+        # carries nothing that could hide a secret.
+        if not any(ch in nested for ch in "?#@") and ";" not in nested:
+            return key + sep + value
+        return key + sep + REDACTED
+    redacted = redact_url(nested, depth + 1)
+    if redacted == nested:
+        return key + sep + value
+    if nested == value:
+        return key + sep + redacted
+    # Re-encode to the same depth the nested URL had.
+    encoded = redacted
+    for _ in range(3):
+        if unquote_plus(value) == value:
+            break
+        encoded = quote(encoded, safe="")
+        value = unquote_plus(value)
+    return key + sep + encoded
 
 
 def redact_query(query, depth=0):
     pieces = []
-    for piece in query.split("&"):
-        key, sep, value = piece.partition("=")
-        if not sep:
+    # ";" separates parameters in some URLs, so split on it as well as "&".
+    for piece in re.split(r"([&;])", query):
+        if piece in ("&", ";"):
             pieces.append(piece)
             continue
-        name = unquote_plus(key).lower()
-        if depth < 2 and unquote_plus(value).lower().startswith(("http://", "https://")):
-            # A nested URL (for example the oEmbed ?url= parameter) is redacted itself.
-            nested = unquote_plus(value)
-            redacted = redact_url(nested, depth + 1)
-            if redacted == nested:
-                pieces.append(piece)
-            else:
-                pieces.append(key + sep + (redacted if nested == value else quote(redacted, safe="")))
-        elif not SENSITIVE_QUERY_NAME.search(name) or value == "":
+        key, sep, value = piece.partition("=")
+        if not sep:
+            # A bare query piece has no name to classify it; keep it only if it
+            # cannot be hiding an assignment.
+            pieces.append(piece if "=" not in _fully_unquote(piece) else REDACTED)
+            continue
+        if value == "":
             pieces.append(piece)
-        else:
+            continue
+        name = _fully_unquote(key).strip().lower()
+        # A sensitive name is redacted first, whatever its value looks like
+        # (including a nested URL such as ?token=https%3A%2F%2F...).
+        if SENSITIVE_QUERY_NAME.search(name):
             pieces.append(key + sep + REDACTED)
-    return "&".join(pieces)
+        elif name not in DIAGNOSTIC_QUERY_NAMES:
+            pieces.append(key + sep + REDACTED)
+        elif _looks_like_nested_url(value):
+            pieces.append(_redact_nested(key, sep, value, depth))
+        elif name == "url":
+            # "url" is diagnostic only as a nested-URL carrier.
+            pieces.append(key + sep + REDACTED)
+        else:
+            pieces.append(piece)
+    return "".join(pieces)
+
+
+def _redact_fragment(fragment, depth):
+    if fragment == "":
+        return fragment
+    if "=" in _fully_unquote(fragment) or "&" in fragment or ";" in fragment.strip(";"):
+        return redact_query(fragment, depth)
+    # A bare fragment (for example an implicit-flow access token) is opaque.
+    return REDACTED
 
 
 def redact_url(url, depth=0):
-    """Return url with non-allowlisted query parameter values replaced."""
-    if not isinstance(url, str) or "?" not in url:
+    """Return url with credentials, non-allowlisted query values and opaque fragments redacted."""
+    if not isinstance(url, str):
         return url
-    base, _, rest = url.partition("?")
-    query, hash_sep, fragment = rest.partition("#")
-    return base + "?" + redact_query(query, depth) + hash_sep + fragment
+    base, sep, rest = url.partition("?")
+    if not sep:
+        base, hash_sep, fragment = _split_fragment(url)
+        return _redact_base(base) + hash_sep + _redact_fragment(fragment, depth)
+    query, hash_sep, fragment = _split_fragment(rest)
+    return (_redact_base(base) + "?" + redact_query(query, depth)
+            + hash_sep + _redact_fragment(fragment, depth))
 
 
 def redact_text(text):

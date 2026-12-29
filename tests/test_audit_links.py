@@ -1276,3 +1276,117 @@ def test_workflow_runs_offline_unless_live_is_requested():
     assert "--online" not in text
     if "--live" in text:
         assert 'if [ "$OFFLINE" = "false" ]; then args+=(--live); else args+=(--offline); fi' in text
+
+
+# Round 4: sensitive values must not bypass redaction (synthetic markers only).
+from urllib.parse import quote as _quote
+
+
+def _both_reports(**overrides):
+    markdown, encoded = auditor.reports([report_item(**overrides)])
+    return markdown, encoded
+
+
+def _assert_marker_absent(marker, **overrides):
+    markdown, encoded = _both_reports(**overrides)
+    assert marker not in markdown
+    assert marker not in encoded
+    return markdown, encoded
+
+
+NESTED_SECRET = "https%3A%2F%2Fexample.invalid%2FTEST-MARK"
+
+
+@pytest.mark.parametrize("param", ["token", "access_token", "api_key", "api%5Fkey", "sig", "X-Amz-Signature",
+                                   "session", "password", "%74oken", "%2574oken"])
+@pytest.mark.parametrize("value", [NESTED_SECRET, "https://example.invalid/TEST-MARK",
+                                   "HTTPS%3A%2F%2Fexample.invalid%2FTEST-MARK",
+                                   "%68ttps%3A%2F%2Fexample.invalid%2FTEST-MARK",
+                                   "http%3A%2F%2Fexample.invalid%2F%3Fa%3DTEST-MARK"])
+def test_sensitive_parameter_with_nested_url_value_is_redacted(param, value):
+    for field in ("url", "final_url"):
+        _, encoded = _assert_marker_absent("TEST-MARK", **{field: f"https://example.invalid/a?{param}={value}"})
+        assert json.loads(encoded)["findings"][0][field] == f"https://example.invalid/a?{param}=REDACTED"
+    _assert_marker_absent("TEST-MARK", detail=f"redirect to https://example.invalid/a?{param}={value}")
+
+
+@pytest.mark.parametrize("query", [
+    "a=1;token=TEST-MARK",
+    "feature=share;token=TEST-MARK",
+    "v=abc&feature=youtu.be;api_key=TEST-MARK",
+    "q=TEST-MARK",
+    "unknown=TEST-MARK",
+    "next=%2F%3Ftoken%3DTEST-MARK",
+    "url=TEST-MARK",
+    "token%3DTEST-MARK",
+    "=TEST-MARK",
+])
+def test_semicolon_unknown_and_freeform_query_values_are_redacted(query):
+    _assert_marker_absent("TEST-MARK", url=f"https://example.invalid/a?{query}")
+    _assert_marker_absent("TEST-MARK", final_url=f"https://example.invalid/a?{query}")
+    _assert_marker_absent("TEST-MARK", detail=f"see https://example.invalid/a?{query} now")
+
+
+def _deep_nested(levels, inner):
+    value = inner
+    for level in range(levels):
+        value = f"https://n{level}.invalid/?url=" + _quote(value, safe="")
+    return "https://example.invalid/?url=" + _quote(value, safe="")
+
+
+def test_nested_url_beyond_depth_limit_fails_closed():
+    for levels in (2, 3, 4):
+        deep = _deep_nested(levels, "https://c.invalid/?token=TEST-MARK")
+        _assert_marker_absent("TEST-MARK", url=deep)
+        _assert_marker_absent("TEST-MARK", final_url=deep)
+    # Depth is counted the same way when the nested secret sits in a fragment or credentials.
+    _assert_marker_absent("TEST-MARK", url=_deep_nested(3, "https://c.invalid/#TEST-MARK"))
+    _assert_marker_absent("TEST-MARK", url=_deep_nested(3, "https://u:TEST-MARK@c.invalid/"))
+
+
+def test_nested_oembed_url_within_depth_is_still_redacted_recursively():
+    markdown, encoded = _both_reports(
+        final_url="https://www.youtube.com/oembed?url=https%3A%2F%2Fexample.com%2F%3Ftoken%3DSECRET123&format=json")
+    assert "SECRET123" not in markdown and "SECRET123" not in encoded
+    assert "format=json" in encoded
+    assert "example.com" in encoded
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.invalid/x#TEST-MARK",
+    "https://example.invalid/x#access_token=TEST-MARK",
+    "https://example.invalid/x?v=abc#access_token=TEST-MARK",
+    "https://user:TEST-MARK@example.invalid/x",
+    "https://TEST-MARK@example.invalid/x?v=abc",
+    "https://user:TEST-MARK@example.invalid/x#page=2",
+])
+def test_fragment_and_credential_disclosure_is_redacted(url):
+    _assert_marker_absent("TEST-MARK", url=url)
+    _assert_marker_absent("TEST-MARK", final_url=url)
+    _assert_marker_absent("TEST-MARK", detail=f"redirect to {url}")
+
+
+def test_diagnostic_parameters_and_page_fragments_are_kept():
+    for url in ("https://www.youtube.com/watch?v=abcdefghijk&t=30",
+                "https://www.amazon.com/dp/B000?tag=YOURTAG-20",
+                "https://example.invalid/doc.pdf#page=3;",
+                "https://example.invalid/a?id=76953569;",
+                "https://example.invalid/a?utm_source=x&utm_campaign=y"):
+        markdown, encoded = _both_reports(url=url)
+        assert url in markdown and url in encoded
+
+
+def test_cli_reports_never_contain_nested_url_secret(tmp_path, monkeypatch):
+    monkeypatch.setattr(auditor, "ROOT", tmp_path)
+    make_posters(tmp_path)
+    (tmp_path / "data.json").write_text(json.dumps({"films": [
+        {"film_id": "a", "poster_local": "posters/a.jpg",
+         "accuracy_source": "https://example.invalid/a?token=https%3A%2F%2Fexample.invalid%2FTEST-MARK",
+         "sources": ["https://example.invalid/b?feature=share;api_key=TEST-MARK2",
+                     "https://user:TEST-MARK3@example.invalid/c#TEST-MARK4"]}]}))
+    (tmp_path / "extended_archive.json").write_text(json.dumps({"titles": []}))
+    out = tmp_path / "out"
+    assert auditor.main(["--offline", "--output-dir", str(out)]) == 0
+    for name in ("audit-links.md", "audit-links.json"):
+        text = (out / name).read_text()
+        assert "TEST-MARK" not in text
