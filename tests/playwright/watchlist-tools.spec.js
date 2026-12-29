@@ -99,12 +99,49 @@ test("syllabus, print, exports, and responsive layout", async ({ page, context }
   await expect(dialog).toContainText("Then watch");
   await expect(dialog).toContainText("Extended Archive · standalone");
   await expect(dialog).toContainText("Companion book not yet listed.");
+  // PR #86: opening the syllabus must NOT activate the targeted-print state.
+  await expect(page.locator("body")).not.toHaveClass(/wl-printing/);
+  // Normal whole-page print while the syllabus is open (no syllabus Print click) keeps page content.
   await page.emulateMedia({ media: "print" });
-  await expect(page.locator("#wlTools")).toBeHidden();
-  await expect(dialog.locator(".wl-actions")).toBeHidden();
-  await expect(dialog).toBeVisible();
-  await expect(dialog.locator("a").first()).toHaveCSS("color", "rgb(0, 0, 0)");
+  await expect(page.locator("#wlTools")).toBeVisible();
+  await expect(page.locator("header")).toBeVisible();
   await page.emulateMedia({ media: "screen" });
+  // Targeted print (PR #20 Round 4: printed from an isolated syllabus iframe document). The
+  // iframe's print() is stubbed and records the print document at the moment it is called.
+  await page.evaluate(() => {
+    const desc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "contentWindow");
+    Object.defineProperty(HTMLIFrameElement.prototype, "contentWindow", { configurable: true, get() {
+      const w = desc.get.call(this);
+      if (w && !w.__wlPatched) {
+        w.__wlPatched = true;
+        w.print = () => {
+          const d = w.document;
+          const shown = sel => document.querySelector(sel).checkVisibility();
+          window.__syllabusPrint = {
+            frame: !!(w.frameElement && w.frameElement.classList.contains("wl-print-frame")),
+            wlPrinting: document.body.classList.contains("wl-printing"),
+            tools: shown("#wlTools"),
+            header: shown("header"),
+            syllabus: d.body.innerText.includes("Study Syllabus"),
+            actions: !!d.querySelector(".wl-actions, button"),
+            linkColor: getComputedStyle(d.querySelector("a")).color,
+            printMedia: w.matchMedia("print").matches
+          };
+          w.dispatchEvent(new Event("beforeprint"));
+          w.dispatchEvent(new Event("afterprint"));
+        };
+      }
+      return w; } });
+  });
+  await page.emulateMedia({ media: "print" });
+  await dialog.getByRole("button", { name: "Print / Save as PDF" }).click();
+  expect(await page.evaluate(() => window.__syllabusPrint)).toEqual({
+    frame: true, wlPrinting: false, tools: true, header: true, syllabus: true, actions: false,
+    linkColor: "rgb(0, 0, 0)", printMedia: true
+  });
+  await expect(page.locator("body")).not.toHaveClass(/wl-printing/);
+  await page.emulateMedia({ media: "screen" });
+  await expect(page.locator("body")).not.toHaveClass(/wl-printing/);
   await dialog.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "Copy Markdown" }).click();
   await expect(page.locator("#wlTools [aria-live]")).toContainText("Markdown copied");
