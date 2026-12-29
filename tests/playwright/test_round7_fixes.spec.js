@@ -3,7 +3,7 @@
 //     - the attempt's own trusted frame afterprint ends it when it is attributable to the attempt
 //       (no late main-page delivery is still owed for that attempt);
 //     - a late trusted child afterprint owed to an overlapping main-page print is still ignored;
-//     - a bounded fallback (20 s after the overlapping main-page print closed, only when no print
+//     - a bounded fallback (60 s after the overlapping main-page print closed, only when no print
 //       is in progress and the page is visible) ends an overlapped attempt that never got an
 //       attributable completion, so reprinting works without user action;
 //     - no duplicate prints.
@@ -12,7 +12,7 @@ const { test, expect } = require("@playwright/test");
 const h = require("./print_frame_helpers");
 const origin = "http://127.0.0.1:4173";
 
-test.describe.configure({ timeout: 180000 });
+test.describe.configure({ timeout: 240000 });
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -155,7 +155,7 @@ test("R7-1d. overlapped attempt whose own completion never arrives self-recovers
   await page.waitForTimeout(4000);
   expect((await activeFrames(page)).map(f => f.id)).toEqual([id]); // not ended prematurely
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect.poll(async () => (await activeFrames(page)).length, { timeout: 30000 }).toBe(0);
+  await expect.poll(async () => (await activeFrames(page)).length, { timeout: 75000 }).toBe(0);
   await expect(page.locator("#wlSyllabusDlg")).toBeVisible();
   expect(await h.statusText(page)).toBe("");
   await h.clickPrint(page);
@@ -172,7 +172,7 @@ test("R7-1e. fallback never ends an overlapped attempt while it is in print medi
   await page.emulateMedia({ media: "print" });
   await page.waitForTimeout(300);
   await nativeMainPrint(page, testInfo, "r7-1e");
-  await page.waitForTimeout(23000);
+  await page.waitForTimeout(63000);
   expect((await activeFrames(page)).map(f => f.id)).toEqual([id]);
   await page.emulateMedia({ media: "screen" });
   await expect.poll(async () => (await activeFrames(page)).length, { timeout: 3000 }).toBe(0);
@@ -186,7 +186,7 @@ test("R7-1f. a stale late delivery that arrives after recovery and a retry does 
   await ownNativePrint(page, id);
   await page.waitForTimeout(2500);
   // Whatever ended it, recover and retry.
-  if ((await activeFrames(page)).length) await expect.poll(async () => (await activeFrames(page)).length, { timeout: 30000 }).toBe(0);
+  if ((await activeFrames(page)).length) await expect.poll(async () => (await activeFrames(page)).length, { timeout: 75000 }).toBe(0);
   await h.clickPrint(page);
   const retry = await activeFrames(page);
   expect(retry).toHaveLength(1);
@@ -204,6 +204,6 @@ test("R7-1f. a stale late delivery that arrives after recovery and a retry does 
 test("R7-1g. a never-overlapped started attempt is not ended by the fallback (Round 2 R2-A kept)", async ({ page }) => {
   await page.addInitScript(r7Probe, {});
   const id = await syllabusAttempt(page);
-  await page.waitForTimeout(23000);
+  await page.waitForTimeout(63000);
   expect((await activeFrames(page)).map(f => f.id)).toEqual([id]);
 });

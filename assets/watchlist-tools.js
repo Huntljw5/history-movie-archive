@@ -166,12 +166,12 @@
   //   * If the attempt's own completion is never attributable (for example its own afterprint was
   //     swallowed as an owed late delivery), a bounded fallback ends the overlapped attempt once
   //     printing is over: no main-page print in progress, main page and frame in screen media,
-  //     page visible, and OVERLAP_RECOVERY_MS since the overlapping main-page print closed.
+  //     page visible, and OVERLAP_RECOVERY_MS (60 s) since the overlapping main-page print closed.
   let attemptOverlapGens = [];
   let attemptOwedParentAfterprints = 0;
   let overlapRecoveryTimer = null;
   let overlapRecoveryId = 0;
-  const OVERLAP_RECOVERY_MS = 20000;
+  const OVERLAP_RECOVERY_MS = 60000;
   function noteOverlap(gen) {
     if (!syllabusPrintActive || !gen) return;
     if (!attemptOverlapGens.some(g => g.gen === gen && g.attemptId === activePrintId)) {
