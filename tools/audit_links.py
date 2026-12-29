@@ -693,20 +693,69 @@ def _same_file(info, other):
     return info is not None and other is not None and (info.st_dev, info.st_ino) == (other.st_dev, other.st_ino)
 
 
-def _open_output_dir(output_dir):
+def _inside_posters(fd, posters_root):
+    posters = _posters_info(posters_root)
+    if posters is None:
+        return False
+    probe = fd
+    opened = []
+    try:
+        for _ in range(256):
+            info = os.fstat(probe)
+            if _same_file(info, posters):
+                return True
+            up = os.open("..", DIR_FLAGS, dir_fd=probe)
+            opened.append(up)
+            if _same_file(os.fstat(up), info):
+                return False
+            probe = up
+        return True  # too deep to prove it is outside posters: fail closed
+    finally:
+        for up in opened:
+            os.close(up)
+
+
+def _lexical_parts(output_dir):
+    """Absolute path components of output_dir without resolving ".." or symlinks."""
+    raw = os.fspath(output_dir)
+    if isinstance(raw, bytes):
+        raw = os.fsdecode(raw)
+    if not os.path.isabs(raw):
+        raw = os.getcwd() + os.sep + raw
+    return ["/"] + [part for part in raw.split(os.sep) if part not in ("", ".")]
+
+
+def _posters_info(posters_root):
+    if posters_root is None:
+        return None
+    try:
+        return os.stat(posters_root)
+    except OSError:
+        return None
+
+
+def _open_output_dir(output_dir, posters_root=None):
     """Open (creating if needed) the output directory component by component.
 
     Every component is opened relative to its parent's descriptor with
     O_DIRECTORY | O_NOFOLLOW, so no symlinked directory on the path is
     followed and the returned descriptor pins the directory that is used.
+    The path is split as given, without collapsing ".." first, so a ".."
+    after a symlink cannot erase that symlink from the walk: the symlink is
+    still opened with O_NOFOLLOW and refused. The directory finally reached is
+    checked by the caller, so ".." cannot land the reports inside posters.
     """
-    parts = Path(os.path.abspath(os.fspath(output_dir))).parts
+    parts = _lexical_parts(output_dir)
     fd = os.open(parts[0], os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
     try:
         for part in parts[1:]:
             try:
                 next_fd = os.open(part, DIR_FLAGS, dir_fd=fd)
             except FileNotFoundError:
+                if part == "..":
+                    raise
+                if _inside_posters(fd, posters_root):
+                    raise ValueError("output directory must not be inside posters")
                 try:
                     os.mkdir(part, 0o755, dir_fd=fd)
                 except FileExistsError:
@@ -784,10 +833,13 @@ def _unlink_at(dir_fd, name):
 
 def write_reports(output_dir, root, inputs, contents):
     output_dir = Path(output_dir)
+    # resolve() follows symlinks before collapsing "..", so it is only a first
+    # check; the descriptor walk below re-checks the directory actually reached.
     resolved_dir = output_dir.resolve()
     posters = (root / "posters").resolve()
     if resolved_dir.is_relative_to(posters):
         raise ValueError("output directory must not be inside posters")
+    posters_root = root / "posters"
     paths = [output_dir / name for name in REPORT_NAMES]
     input_infos = []
     for input_path in inputs:
@@ -803,7 +855,13 @@ def write_reports(output_dir, root, inputs, contents):
                 raise ValueError(f"unsafe output path: {path}")
             if any(os.path.samefile(path, input_path) for input_path in inputs):
                 raise ValueError(f"output aliases input: {path}")
-    dir_fd = _open_output_dir(output_dir)
+    dir_fd = _open_output_dir(output_dir, posters_root)
+    try:
+        if _inside_posters(dir_fd, posters_root):
+            raise ValueError("output directory must not be inside posters")
+    except BaseException:
+        os.close(dir_fd)
+        raise
     temps = []      # new report contents, staged beside their targets
     backups = []    # copies of the previous reports, for pair rollback
     replaced = []   # (name, existed_before)

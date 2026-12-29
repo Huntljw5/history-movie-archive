@@ -124,7 +124,12 @@ the underlying historical content.
 Report files are written as a pair through a pinned directory descriptor.
 The output directory is opened component by component with
 `O_DIRECTORY | O_NOFOLLOW`, so a symlinked output directory or parent is
-refused. Both reports are first written to temporary files created relative
+refused. The path is walked as given, without collapsing `..` first, so a
+symlinked component followed by `..` (for example
+`posters/link/../reports`) is still refused instead of being erased. After
+the walk, the directory actually reached is checked again, and the output
+directory is refused if it is the `posters` directory or lies inside it,
+before any report or subdirectory is created there. Both reports are first written to temporary files created relative
 to that descriptor, flushed, and given mode `0644` with `os.fchmod` on the
 open file descriptor (never by path name). The previous reports are copied
 aside first; then each new report is moved into place with `os.replace`

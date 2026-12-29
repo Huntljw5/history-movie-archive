@@ -1390,3 +1390,83 @@ def test_cli_reports_never_contain_nested_url_secret(tmp_path, monkeypatch):
     for name in ("audit-links.md", "audit-links.json"):
         text = (out / name).read_text()
         assert "TEST-MARK" not in text
+
+
+# Round 4: output-path safety. ".." must not erase a symlink before the
+# no-follow walk, and reports must never land inside posters.
+def _poster_tree(tmp_path):
+    root = tmp_path / "root"
+    (root / "posters" / "sub").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "posters" / "link").symlink_to(outside)
+    (root / "outlink").symlink_to(root / "posters")
+    (root / "sublink").symlink_to(root / "posters" / "sub")
+    return root, outside
+
+
+def _snapshot(path):
+    return sorted(str(p.relative_to(path)) for p in path.rglob("*") if not p.is_symlink())
+
+
+@pytest.mark.parametrize("relative", [
+    "posters/link/../reports",
+    "posters/link/../../reports",
+    "outlink/../reports",
+    "posters/sub/../reports",
+    "posters/reports",
+    "posters/newsub/reports",
+    "sublink/../newrep",
+])
+def test_output_dir_cannot_reach_posters_through_symlink_and_dotdot(tmp_path, relative):
+    root, outside = _poster_tree(tmp_path)
+    before_posters = _snapshot(root / "posters")
+    with pytest.raises(ValueError):
+        auditor.write_reports(root / relative, root, [], ("m\n", "j\n"))
+    assert _snapshot(root / "posters") == before_posters
+    assert list(outside.iterdir()) == []
+    assert not (root / "reports").exists()
+
+
+def test_symlinked_component_before_dotdot_is_refused_outside_posters(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    with pytest.raises(ValueError, match="unsafe output directory"):
+        auditor.write_reports(tmp_path / "link" / ".." / "out", tmp_path, [], ("m\n", "j\n"))
+    assert list(real.iterdir()) == []
+    assert not (tmp_path / "out").exists()
+
+
+def test_plain_dotdot_outside_posters_still_works(tmp_path):
+    root, _ = _poster_tree(tmp_path)
+    (root / "reports").mkdir()
+    auditor.write_reports(root / "reports" / ".." / "out", root, [], ("m\n", "j\n"))
+    auditor.write_reports(root / "posters" / ".." / "fine", root, [], ("m\n", "j\n"))
+    auditor.write_reports(root / "posters" / "sub" / ".." / ".." / "ok3", root, [], ("m\n", "j\n"))
+    for name in ("out", "fine", "ok3"):
+        assert sorted(p.name for p in (root / name).iterdir()) == ["audit-links.json", "audit-links.md"]
+    assert not (root / "posters" / "reports").exists()
+
+
+def test_relative_output_dir_with_dotdot_is_checked(tmp_path, monkeypatch):
+    root, outside = _poster_tree(tmp_path)
+    monkeypatch.chdir(root)
+    with pytest.raises(ValueError):
+        auditor.write_reports(Path("posters/link/../reports"), root, [], ("m\n", "j\n"))
+    assert not (root / "posters" / "reports").exists()
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("relative", ["posters/link/../reports", "outlink/../reports", "posters/sub/../reports"])
+def test_cli_output_dir_symlink_dotdot_into_posters_exits_2(tmp_path, monkeypatch, capsys, relative):
+    root, outside = _poster_tree(tmp_path)
+    monkeypatch.setattr(auditor, "ROOT", root)
+    (root / "posters" / "a.jpg").write_bytes(b"\xff\xd8\xff\xe0poster")
+    (root / "data.json").write_text(json.dumps({"films": []}))
+    (root / "extended_archive.json").write_text(json.dumps({"titles": []}))
+    before_posters = _snapshot(root / "posters")
+    assert auditor.main(["--offline", "--output-dir", str(root / relative)]) == 2
+    assert "audit error" in capsys.readouterr().err
+    assert _snapshot(root / "posters") == before_posters
+    assert list(outside.iterdir()) == []
