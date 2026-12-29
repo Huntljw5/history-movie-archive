@@ -122,7 +122,73 @@
   const PRINT_FRAME_RELEASE_MS = 60000; // released iframe kept this long before removal
   const PRINT_FRAMES_MAX = 2;           // released iframes kept at once (oldest removed first)
   const PRINT_FRAME_ID = "wlSyllabusPrintFrame";
+  let printFrameSeq = 0;             // Round 5: unique id per attempt (no reused DOM ids)
   const releasedFrames = [];
+  // Round 5 (Dot bridge PR #149 gap 1 / #154 priority 2): printing the MAIN page also runs the
+  // print lifecycle in its child frames, so an unrelated whole-page print (Ctrl+P, Save as PDF)
+  // delivers beforeprint / afterprint and page-wide print-media changes to the syllabus print
+  // iframe. Those signals belong to the main-page print, not to the syllabus attempt. The main
+  // window's own beforeprint / afterprint bracket that delivery (observed order in headless
+  // Chromium: main beforeprint, frame beforeprint, ... main afterprint, frame afterprint), and a
+  // frame's own print() does not fire main-window events. parentPrintDispatch is true only while
+  // a main-window lifecycle event is being delivered (cleared in a later task, see
+  // parentPrintEndTask). parentPrintSeen
+  // marks that the main page began a print; page-wide print media entered after that belongs to
+  // the main-page print (parentPrintMedia) until the main page leaves print media and its
+  // afterprint has been delivered. Print media entered without a main-page beforeprint keeps the
+  // Round 4 meaning (the syllabus attempt's own media).
+  let parentPrintDispatch = false;
+  let parentPrintSeen = false;
+  let parentAfterprintSeen = false;
+  let parentPrintMedia = false;
+  let parentPrintOpen = false;       // main-page print began and has not fully finished
+  let attemptGraceRestart = null;    // restarts the active attempt's start grace
+  function mainInPrintMedia() {
+    try { return window.matchMedia("print").matches; } catch (e) { return false; }
+  }
+  function endParentPrintIfDone() {
+    if (parentAfterprintSeen && !mainInPrintMedia()) {
+      parentPrintSeen = false; parentAfterprintSeen = false; parentPrintMedia = false; parentPrintOpen = false;
+      // The unrelated print is over: restart a not-yet-started attempt's start grace so the time
+      // spent in the unrelated print preview does not expire it.
+      if (attemptGraceRestart) attemptGraceRestart();
+    }
+  }
+  window.addEventListener("beforeprint", event => {
+    if (!event.isTrusted) return; // synthetic test events on the main window keep Round 4 behaviour
+    parentPrintDispatch = true;
+    parentPrintSeen = true;
+    parentPrintOpen = true;
+    parentAfterprintSeen = false;
+    parentPrintEndTask();
+  });
+  window.addEventListener("afterprint", event => {
+    if (!event.isTrusted) return;
+    parentPrintDispatch = true;
+    parentAfterprintSeen = true;
+    parentPrintEndTask();
+  });
+  // Headless Chromium runs a microtask checkpoint between main-window listeners and delivers the
+  // child-frame event afterwards, but before a timer task (observed order: main listener,
+  // microtask, child-frame event, setTimeout 0). A MessageChannel task runs after the child-frame
+  // delivery and, unlike setTimeout, is not held by a fake clock in tests.
+  function parentPrintEndTask() {
+    const done = () => { parentPrintDispatch = false; endParentPrintIfDone(); };
+    try { const ch = new MessageChannel(); ch.port1.onmessage = done; ch.port2.postMessage(0); }
+    catch (e) { setTimeout(done, 0); }
+  }
+  try {
+    const mainMedia = window.matchMedia("print");
+    const onMainMedia = event => {
+      if (event.matches) { if (parentPrintSeen) parentPrintMedia = true; return; }
+      queueMicrotask(endParentPrintIfDone);
+    };
+    if (mainMedia.addEventListener) mainMedia.addEventListener("change", onMainMedia);
+    else if (mainMedia.addListener) mainMedia.addListener(onMainMedia);
+  } catch (e) {}
+  // Page-wide print media that belongs to an unrelated main-page print.
+  function parentOwnedMedia() { return parentPrintMedia; }
+  function parentPrintInProgress() { return parentPrintOpen || parentPrintDispatch; }
   const PRINT_FRAME_CSS = "html,body{margin:0;padding:0;background:#fff;color:#000;font-family:Georgia,serif}"
     + "dialog{display:block;position:static;border:0;margin:0;padding:0;max-width:none;max-height:none;overflow:visible;background:#fff;color:#000}"
     + "a{color:#000;overflow-wrap:anywhere}.wl-entry{border-top:1px solid #000;padding:.5rem 0;break-inside:avoid}.wl-entry h4{margin:.5rem 0}"
@@ -155,7 +221,7 @@
   // Builds the isolated print document: a static copy of the syllabus without its buttons.
   function buildPrintFrame() {
     const frame = document.createElement("iframe");
-    frame.id = PRINT_FRAME_ID;
+    frame.id = PRINT_FRAME_ID + "-" + (++printFrameSeq);
     frame.className = "wl-print-frame";
     frame.setAttribute("aria-hidden", "true");
     frame.setAttribute("tabindex", "-1");
@@ -163,20 +229,27 @@
     // Off-screen but laid out with a real size (a zero-size frame can print blank in some browsers).
     frame.style.cssText = "position:fixed;left:-10000px;top:0;width:800px;height:1100px;border:0;";
     document.body.appendChild(frame);
-    const doc = frame.contentDocument;
-    doc.open();
-    doc.write("<!doctype html><html><head><meta charset=\"utf-8\"><title>Study Syllabus</title></head><body></body></html>");
-    doc.close();
-    const style = doc.createElement("style");
-    style.textContent = PRINT_FRAME_CSS;
-    doc.head.appendChild(style);
-    const copy = syllabusDlg.cloneNode(true);
-    copy.removeAttribute("id");
-    copy.removeAttribute("aria-labelledby");
-    copy.setAttribute("open", "");
-    copy.querySelectorAll(".wl-actions, script, style, iframe, .wl-print-status").forEach(n => n.remove());
-    doc.body.appendChild(doc.importNode(copy, true));
-    return frame;
+    try {
+      const doc = frame.contentDocument;
+      doc.open();
+      doc.write("<!doctype html><html><head><meta charset=\"utf-8\"><title>Study Syllabus</title></head><body></body></html>");
+      doc.close();
+      const style = doc.createElement("style");
+      style.textContent = PRINT_FRAME_CSS;
+      doc.head.appendChild(style);
+      const copy = syllabusDlg.cloneNode(true);
+      copy.removeAttribute("id");
+      copy.removeAttribute("aria-labelledby");
+      copy.setAttribute("open", "");
+      copy.querySelectorAll(".wl-actions, script, style, iframe, .wl-print-status").forEach(n => n.remove());
+      doc.body.appendChild(doc.importNode(copy, true));
+      return frame;
+    } catch (e) {
+      // Round 5 (Dot #149 gap 2): construction failed after appending; remove exactly this new
+      // frame by object identity. Earlier released frames are never touched.
+      removeFrame(frame);
+      throw e;
+    }
   }
   // Ends the active attempt and releases its iframe. With an attemptId, a stale callback from an
   // earlier attempt is ignored. The iframe released is always the active attempt's own.
@@ -199,11 +272,14 @@
   // print-media exit, or dialog close/cancel.
   function startAttemptWatch(attemptId, frame) {
     clearAttemptTimer();
-    const startedAt = Date.now();
+    let startedAt = Date.now();
+    attemptGraceRestart = () => { startedAt = Date.now(); };
     attemptTimer = setInterval(() => {
       if (attemptId !== activePrintId || !syllabusPrintActive || activeFrame !== frame) { clearAttemptTimer(); return; }
+      if (parentOwnedMedia()) return; // unrelated main-page print media: neither entry nor exit of this attempt
       if (frameMediaActive(frame)) { attemptEnteredMedia = true; return; }
       if (attemptEnteredMedia) { endSyllabusPrint(attemptId); return; }
+      if (parentPrintInProgress()) return; // unrelated main-page print running: do not expire the start grace
       if (!attemptSawBeforePrint && Date.now() - startedAt >= PRINT_START_GRACE_MS) endSyllabusPrint(attemptId);
     }, PRINT_WATCH_INTERVAL_MS);
   }
@@ -217,12 +293,7 @@
     activePrintId += 1;
     const attemptId = activePrintId;
     let frame;
-    try {
-      frame = buildPrintFrame();
-    } catch (e) {
-      removeFrame(document.getElementById(PRINT_FRAME_ID));
-      throw e;
-    }
+    frame = buildPrintFrame(); // cleans up its own new frame if construction fails
     activeFrame = frame;
     syllabusPrintActive = true;
     attemptSawBeforePrint = false;
@@ -230,19 +301,22 @@
     setPrintStatus("");
     const win = frame.contentWindow;
     const isCurrent = () => attemptId === activePrintId && activeFrame === frame;
-    win.addEventListener("beforeprint", () => {
+    win.addEventListener("beforeprint", event => {
       if (!isCurrent()) return;
+      if (parentPrintDispatch && event.isTrusted) return; // unrelated main-page print delivered to this child frame
       attemptSawBeforePrint = true;
-      if (frameMediaActive(frame)) attemptEnteredMedia = true;
+      if (frameMediaActive(frame) && !parentOwnedMedia()) attemptEnteredMedia = true;
     });
-    win.addEventListener("afterprint", () => {
+    win.addEventListener("afterprint", event => {
       if (!isCurrent()) return; // completion of a released attempt: only its own iframe is affected
+      if (parentPrintDispatch && event.isTrusted) return; // unrelated main-page print delivered to this child frame
       endSyllabusPrint(attemptId);
     });
     try {
       const media = win.matchMedia("print");
       const onChange = event => {
         if (!isCurrent()) return;
+        if (parentOwnedMedia()) return; // page-wide print media of an unrelated main-page print
         if (event.matches) { attemptEnteredMedia = true; return; }
         if (attemptEnteredMedia) endSyllabusPrint(attemptId);
       };
