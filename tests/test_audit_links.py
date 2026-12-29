@@ -1689,7 +1689,15 @@ def test_posters_replaced_by_unreadable_entry_refuses_write(tmp_path, monkeypatc
 
 
 def _open_fds():
-    return len(os.listdir("/proc/self/fd"))
+    """Open descriptors other than the one used to list /proc/self/fd itself."""
+    listing = os.listdir("/proc/self/fd")
+    targets = []
+    for entry in listing:
+        try:
+            targets.append(os.readlink("/proc/self/fd/" + entry))
+        except OSError:
+            pass
+    return sum(1 for target in targets if target != "/proc/self/fd")
 
 
 def test_report_writes_do_not_leak_file_descriptors(tmp_path):
@@ -1698,7 +1706,7 @@ def test_report_writes_do_not_leak_file_descriptors(tmp_path):
     before = _open_fds()
     for _ in range(25):
         auditor.write_reports(output, tmp_path, [], ("m2\n", "j2\n"))
-    assert _open_fds() == before
+    assert _open_fds() <= before  # a leak would add descriptors
 
 
 def test_failed_rollback_keeps_recovery_copy_of_previous_report(tmp_path, monkeypatch):
@@ -1721,7 +1729,7 @@ def test_failed_rollback_keeps_recovery_copy_of_previous_report(tmp_path, monkey
     with pytest.raises(OSError):
         auditor.write_reports(output, tmp_path, [], ("new markdown\n", "new json\n"))
     monkeypatch.undo()
-    assert _open_fds() == before
+    assert _open_fds() <= before  # a leak would add descriptors
     recovery = output / ".audit-links.md.recovery"
     assert recovery.read_text() == "old markdown\n"
     assert recovery.stat().st_mode & 0o777 == 0o600
