@@ -327,12 +327,30 @@ html[data-theme="dark"] .dl-card[data-dl="progressive"],html[data-theme="dark"] 
         try { window.goatcounter.no_onload = true; window.goatcounter.no_events = true; } catch (e) {}
         return;
       }
+      // Initial-count timing (Copilot r5092083547, Round 7): count.js is async and counts as soon
+      // as it runs and <body> exists. Loaded from <head>, it could run before the embedded DATA
+      // catalog (declared later in <body>) is initialized; valid #pair=/#film= routes would then
+      // fail the catalog check and be recorded as the bare pathname. So count.js is injected only
+      // once DATA exists: after DOMContentLoaded (all parser-blocking scripts, including DATA,
+      // have run), or at once if the document is already parsed. Injected exactly once, so the
+      // automatic initial count still fires exactly once per page view. The query fail-closed
+      // rule above is unchanged: a noncanonical query never reaches this point.
+      var injected = false;
+      var inject = function() {
+        if (injected) return;
+        try { if (typeof DATA === 'undefined' || !DATA) return; } catch (e) { return; }
+        injected = true;
+        try {
+          var gc = document.createElement('script');
+          gc.async = true;
+          gc.setAttribute('data-goatcounter', 'https://historymoviearchive.goatcounter.com/count');
+          gc.src = '//gc.zgo.at/count.js';
+          (document.head || document.documentElement).appendChild(gc);
+        } catch (e) {}
+      };
       try {
-        var gc = document.createElement('script');
-        gc.async = true;
-        gc.setAttribute('data-goatcounter', 'https://historymoviearchive.goatcounter.com/count');
-        gc.src = '//gc.zgo.at/count.js';
-        (document.head || document.documentElement).appendChild(gc);
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', inject, { once: true });
+        else inject();
       } catch (e) {}
     })();
 </script>

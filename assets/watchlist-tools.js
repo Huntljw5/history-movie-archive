@@ -157,6 +157,59 @@
   let attemptGraceRestart = null;    // restarts the active attempt's start grace
   let attemptParentGen = 0;          // main-page print generation when the active attempt started
   let attemptOverlappedByParent = false; // a main-page print overlapped the active attempt
+  // Round 7 (Jeff, Dec 29, 2026: an overlapped attempt must self-recover without Escape/Close):
+  //   * attemptOverlapGens: main-page print generations that overlapped the active attempt, each
+  //     with the attempt id and whether this frame's trusted afterprint was delivered while that
+  //     generation's delivery window was open.
+  //   * attemptOwedParentAfterprints: overlapping generations that closed without that delivery;
+  //     each may still deliver one late trusted child afterprint, which must be ignored.
+  //   * If the attempt's own completion is never attributable (for example its own afterprint was
+  //     swallowed as an owed late delivery), a bounded fallback ends the overlapped attempt once
+  //     printing is over: no main-page print in progress, main page and frame in screen media,
+  //     page visible, and OVERLAP_RECOVERY_MS since the overlapping main-page print closed.
+  let attemptOverlapGens = [];
+  let attemptOwedParentAfterprints = 0;
+  let overlapRecoveryTimer = null;
+  let overlapRecoveryId = 0;
+  const OVERLAP_RECOVERY_MS = 20000;
+  function noteOverlap(gen) {
+    if (!syllabusPrintActive || !gen) return;
+    if (!attemptOverlapGens.some(g => g.gen === gen && g.attemptId === activePrintId)) {
+      attemptOverlapGens.push({ gen, attemptId: activePrintId, delivered: false });
+    }
+  }
+  function clearOverlapRecovery() {
+    if (overlapRecoveryTimer !== null) { clearTimeout(overlapRecoveryTimer); overlapRecoveryTimer = null; }
+    overlapRecoveryId = 0;
+  }
+  function overlapRecoveryReady() {
+    return syllabusPrintActive && attemptOverlappedByParent && !parentPrintInProgress() && !mainInPrintMedia()
+      && pageVisible() && !(activeFrame && frameMediaActive(activeFrame));
+  }
+  function scheduleOverlapRecovery() {
+    if (!syllabusPrintActive || !attemptOverlappedByParent) return;
+    const attemptId = activePrintId;
+    if (overlapRecoveryTimer !== null && overlapRecoveryId === attemptId) return;
+    clearOverlapRecovery();
+    overlapRecoveryId = attemptId;
+    overlapRecoveryTimer = setTimeout(() => {
+      overlapRecoveryTimer = null; overlapRecoveryId = 0;
+      if (attemptId !== activePrintId || !overlapRecoveryReady()) return;
+      endSyllabusPrint(attemptId);
+    }, OVERLAP_RECOVERY_MS);
+  }
+  function recoverOverlappedAttempt() {
+    if (overlapRecoveryTimer !== null || !overlapRecoveryReady()) return;
+    scheduleOverlapRecovery();
+  }
+  function settleOverlapGen(gen) {
+    const i = attemptOverlapGens.findIndex(g => g.gen === gen);
+    if (i < 0) return;
+    const entry = attemptOverlapGens.splice(i, 1)[0];
+    if (!syllabusPrintActive || entry.attemptId !== activePrintId) return;
+    if (!entry.delivered) attemptOwedParentAfterprints += 1;
+    scheduleOverlapRecovery();
+  }
   function mainInPrintMedia() {
     try { return window.matchMedia("print").matches; } catch (e) { return false; }
   }
@@ -174,6 +227,7 @@
     parentPrintMedia = false;
     if (parentDispatchGen === gen) parentDispatchGen = 0;
     clearParentFallback();
+    settleOverlapGen(gen); // Round 7: account for this generation's child afterprint delivery
     document.body.classList.remove("wl-main-page-print");
     // The unrelated print is over: restart a not-yet-started attempt's start grace so the time
     // spent in the unrelated print preview does not expire it.
@@ -221,7 +275,7 @@
     parentDispatchGen = parentGen;
     clearParentFallback();
     document.body.classList.add("wl-main-page-print"); // hide the open syllabus dialog in this print
-    if (syllabusPrintActive) attemptOverlappedByParent = true;
+    if (syllabusPrintActive) { attemptOverlappedByParent = true; noteOverlap(parentGen); }
     parentPrintEndTask(parentGen);
   });
   window.addEventListener("afterprint", event => {
@@ -243,9 +297,9 @@
     if (mainMedia.addEventListener) mainMedia.addEventListener("change", onMainMedia);
     else if (mainMedia.addListener) mainMedia.addListener(onMainMedia);
   } catch (e) {}
-  window.addEventListener("focus", recoverParentPrint);
-  window.addEventListener("pageshow", recoverParentPrint);
-  document.addEventListener("visibilitychange", () => { if (pageVisible()) recoverParentPrint(); });
+  window.addEventListener("focus", () => { recoverParentPrint(); recoverOverlappedAttempt(); });
+  window.addEventListener("pageshow", () => { recoverParentPrint(); recoverOverlappedAttempt(); });
+  document.addEventListener("visibilitychange", () => { if (pageVisible()) { recoverParentPrint(); recoverOverlappedAttempt(); } });
   // Page-wide print media that belongs to an unrelated main-page print.
   function parentOwnedMedia() { return parentPrintMedia && parentOpenGen !== 0; }
   function parentPrintInProgress() { return parentOpenGen !== 0 || parentDispatchGen !== 0; }
@@ -253,6 +307,18 @@
   function parentOwnsChildEvent(event) {
     if (!event || !event.isTrusted) return false;
     return parentDispatchGen !== 0 || parentOpenGen !== 0;
+  }
+  // Round 7: record that the active frame received a main-page print's trusted afterprint while
+  // that generation's delivery window was open (so no late delivery is owed for it).
+  function noteParentChildAfterprint(event) {
+    if (!event || !event.isTrusted || !parentOwnsChildEvent(event)) return;
+    if (attemptOwedParentAfterprints > 0) {
+      // An earlier generation's late delivery, arriving while a newer main-page print delivers.
+      attemptOwedParentAfterprints -= 1;
+      return;
+    }
+    const gen = parentDispatchGen || parentOpenGen;
+    for (const g of attemptOverlapGens) if (g.gen === gen && g.attemptId === activePrintId) g.delivered = true;
   }
   const PRINT_FRAME_CSS = "html,body{margin:0;padding:0;background:#fff;color:#000;font-family:Georgia,serif}"
     + "dialog{display:block;position:static;border:0;margin:0;padding:0;max-width:none;max-height:none;overflow:visible;background:#fff;color:#000}"
@@ -336,6 +402,9 @@
     attemptEnteredMedia = false;
     attemptOverlappedByParent = false;
     attemptParentGen = parentGen;
+    attemptOverlapGens = [];
+    attemptOwedParentAfterprints = 0;
+    clearOverlapRecovery();
     attemptGraceRestart = null;
     document.body.classList.remove("wl-printing"); // never set by Round 4; kept as a safety reset
     releaseFrame(frame);
@@ -361,6 +430,7 @@
         recoverParentPrint();
         return;
       }
+      recoverOverlappedAttempt(); // Round 7: re-arm the bounded self-recovery if it was deferred
       if (!attemptSawBeforePrint && Date.now() - startedAt >= PRINT_START_GRACE_MS) endSyllabusPrint(attemptId);
     }, PRINT_WATCH_INTERVAL_MS);
   }
@@ -379,6 +449,10 @@
     syllabusPrintActive = true;
     attemptParentGen = parentGen;
     attemptOverlappedByParent = parentOpenGen !== 0;
+    attemptOverlapGens = [];
+    attemptOwedParentAfterprints = 0;
+    clearOverlapRecovery();
+    if (attemptOverlappedByParent) noteOverlap(parentOpenGen);
     attemptSawBeforePrint = false;
     attemptEnteredMedia = frameMediaActive(frame);
     setPrintStatus("");
@@ -392,10 +466,19 @@
     });
     win.addEventListener("afterprint", event => {
       if (!isCurrent()) return; // completion of a released attempt: only its own iframe is affected
-      if (parentOwnsChildEvent(event)) return; // unrelated main-page print delivered to this child frame
+      if (parentOwnsChildEvent(event)) { noteParentChildAfterprint(event); return; } // unrelated main-page print delivered to this child frame
       // Round 6: a late trusted child afterprint after an overlapping main-page print may be that
       // print's delivery, however late. It never ends an overlapped attempt.
-      if (event.isTrusted && (attemptOverlappedByParent || attemptParentGen !== parentGen)) return;
+      // Round 7: each overlapping main-page print generation that closed without this frame's
+      // trusted afterprint being delivered inside its delivery window still owes one late child
+      // afterprint. The first owed late afterprints are stale/other-generation deliveries and are
+      // ignored. A trusted afterprint beyond the owed ones is this attempt's own completion.
+      if (event.isTrusted && (attemptOverlappedByParent || attemptParentGen !== parentGen)) {
+        if (attemptOwedParentAfterprints > 0) { attemptOwedParentAfterprints -= 1; return; }
+        if (parentPrintInProgress()) return; // a main-page print is still delivering: not attributable
+        endSyllabusPrint(attemptId);
+        return;
+      }
       endSyllabusPrint(attemptId);
     });
     try {
