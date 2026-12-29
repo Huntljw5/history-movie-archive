@@ -21,4 +21,11 @@
 /* PR #20 Round 4: the isolated syllabus print iframe is never part of a main-page print. */
 @media print {
   body > iframe.wl-print-frame { display: none !important; }
+  /* PR #20 Round 6 (Dot bridge #177 issue 1): an ordinary main-page print (Ctrl+P / Save as PDF)
+     while the syllabus dialog is open prints the guide only, never the open dialog overlay.
+     body.wl-main-page-print is set only while a real main-page print runs (trusted main-window
+     beforeprint until that print ends), so the on-screen dialog and syllabus printing are
+     unaffected. The syllabus prints from its isolated iframe document, which does not load this
+     stylesheet and whose copied dialog has no id. */
+  body.wl-main-page-print #wlSyllabusDlg, body.wl-main-page-print #wlSyllabusDlg::backdrop { display: none !important; }
 }

@@ -127,68 +127,133 @@
   // Round 5 (Dot bridge PR #149 gap 1 / #154 priority 2): printing the MAIN page also runs the
   // print lifecycle in its child frames, so an unrelated whole-page print (Ctrl+P, Save as PDF)
   // delivers beforeprint / afterprint and page-wide print-media changes to the syllabus print
-  // iframe. Those signals belong to the main-page print, not to the syllabus attempt. The main
-  // window's own beforeprint / afterprint bracket that delivery (observed order in headless
-  // Chromium: main beforeprint, frame beforeprint, ... main afterprint, frame afterprint), and a
-  // frame's own print() does not fire main-window events. parentPrintDispatch is true only while
-  // a main-window lifecycle event is being delivered (cleared in a later task, see
-  // parentPrintEndTask). parentPrintSeen
-  // marks that the main page began a print; page-wide print media entered after that belongs to
-  // the main-page print (parentPrintMedia) until the main page leaves print media and its
-  // afterprint has been delivered. Print media entered without a main-page beforeprint keeps the
-  // Round 4 meaning (the syllabus attempt's own media).
-  let parentPrintDispatch = false;
-  let parentPrintSeen = false;
-  let parentAfterprintSeen = false;
-  let parentPrintMedia = false;
-  let parentPrintOpen = false;       // main-page print began and has not fully finished
+  // iframe. Those signals belong to the main-page print, not to the syllabus attempt.
+  //
+  // Round 6 (Dot bridge #177 issue 4, HIGH): print-state ownership is generation-scoped.
+  //   * Every trusted main-window beforeprint opens a new main-page print generation
+  //     (parentGen). Each generation records whether its afterprint was seen.
+  //   * The delivery window (parentDispatchGen) is tied to the generation that opened it, and
+  //     every deferred close carries its own sequence token, so a previously queued
+  //     MessageChannel task can never close a later delivery window.
+  //   * A main-page print generation ends on its afterprint once the main page is back in
+  //     screen media, OR, when that afterprint never arrives, by fallback recovery: once the
+  //     main page is back in screen media and the window is visible / focused again, a bounded
+  //     fallback timer closes that generation. The fallback never closes a generation while the
+  //     main page is still in print media.
+  //   * A syllabus attempt remembers the main-page print generation it started in and whether a
+  //     main-page print overlapped it. Once overlapped, a trusted child-frame afterprint can no
+  //     longer end that attempt, however late it arrives (it may belong to the main-page print);
+  //     the attempt then ends on its own print-media exit, on dialog close/cancel, or on a
+  //     synthetic (untrusted) completion. Attempts never overlapped keep Round 5 behaviour.
+  let parentGen = 0;                 // id of the latest main-page print generation
+  let parentOpenGen = 0;             // generation of the main-page print still open (0 = none)
+  let parentAfterGen = 0;            // generation whose main-window afterprint was seen
+  let parentDispatchGen = 0;         // generation whose lifecycle delivery is in progress (0 = none)
+  let parentDispatchSeq = 0;         // token of the latest scheduled delivery-window close
+  let parentPrintMedia = false;      // page-wide print media entered during an open main-page print
+  let parentFallbackTimer = null;
+  let parentFallbackGen = 0;
+  const PARENT_FALLBACK_MS = 1500;   // missing main afterprint: close once screen media is back
   let attemptGraceRestart = null;    // restarts the active attempt's start grace
+  let attemptParentGen = 0;          // main-page print generation when the active attempt started
+  let attemptOverlappedByParent = false; // a main-page print overlapped the active attempt
   function mainInPrintMedia() {
     try { return window.matchMedia("print").matches; } catch (e) { return false; }
   }
+  function pageVisible() {
+    try { return document.visibilityState !== "hidden"; } catch (e) { return true; }
+  }
+  function clearParentFallback() {
+    if (parentFallbackTimer !== null) { clearTimeout(parentFallbackTimer); parentFallbackTimer = null; }
+    parentFallbackGen = 0;
+  }
+  function closeParentPrint(gen) {
+    if (!parentOpenGen || gen !== parentOpenGen) return; // stale close for an earlier generation
+    parentOpenGen = 0;
+    parentAfterGen = 0;
+    parentPrintMedia = false;
+    if (parentDispatchGen === gen) parentDispatchGen = 0;
+    clearParentFallback();
+    document.body.classList.remove("wl-main-page-print");
+    // The unrelated print is over: restart a not-yet-started attempt's start grace so the time
+    // spent in the unrelated print preview does not expire it.
+    if (attemptGraceRestart) attemptGraceRestart();
+  }
   function endParentPrintIfDone() {
-    if (parentAfterprintSeen && !mainInPrintMedia()) {
-      parentPrintSeen = false; parentAfterprintSeen = false; parentPrintMedia = false; parentPrintOpen = false;
-      // The unrelated print is over: restart a not-yet-started attempt's start grace so the time
-      // spent in the unrelated print preview does not expire it.
-      if (attemptGraceRestart) attemptGraceRestart();
-    }
+    if (parentOpenGen && parentAfterGen === parentOpenGen && !mainInPrintMedia()) closeParentPrint(parentOpenGen);
+  }
+  // Fallback for a main-page print whose afterprint never arrives.
+  function scheduleParentFallback() {
+    if (!parentOpenGen || mainInPrintMedia()) return;
+    const gen = parentOpenGen;
+    if (parentFallbackTimer !== null && parentFallbackGen === gen) return; // already pending
+    clearParentFallback();
+    parentFallbackGen = gen;
+    parentFallbackTimer = setTimeout(() => {
+      parentFallbackTimer = null; parentFallbackGen = 0;
+      if (parentOpenGen !== gen || mainInPrintMedia()) return;
+      closeParentPrint(gen);
+    }, PARENT_FALLBACK_MS);
+  }
+  function recoverParentPrint() {
+    if (!parentOpenGen || mainInPrintMedia() || !pageVisible()) return;
+    if (parentAfterGen === parentOpenGen) { closeParentPrint(parentOpenGen); return; }
+    scheduleParentFallback();
+  }
+  function parentPrintEndTask(gen) {
+    const seq = ++parentDispatchSeq;
+    const done = () => {
+      // Only the latest scheduled close ends the delivery window, and only for its own generation.
+      if (seq === parentDispatchSeq && parentDispatchGen === gen) parentDispatchGen = 0;
+      endParentPrintIfDone();
+    };
+    try {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => { try { ch.port1.close(); ch.port2.close(); } catch (e) {} done(); };
+      ch.port2.postMessage(0);
+    } catch (e) { setTimeout(done, 0); }
   }
   window.addEventListener("beforeprint", event => {
     if (!event.isTrusted) return; // synthetic test events on the main window keep Round 4 behaviour
-    parentPrintDispatch = true;
-    parentPrintSeen = true;
-    parentPrintOpen = true;
-    parentAfterprintSeen = false;
-    parentPrintEndTask();
+    parentGen += 1;
+    parentOpenGen = parentGen;
+    parentAfterGen = 0;
+    parentDispatchGen = parentGen;
+    clearParentFallback();
+    document.body.classList.add("wl-main-page-print"); // hide the open syllabus dialog in this print
+    if (syllabusPrintActive) attemptOverlappedByParent = true;
+    parentPrintEndTask(parentGen);
   });
   window.addEventListener("afterprint", event => {
     if (!event.isTrusted) return;
-    parentPrintDispatch = true;
-    parentAfterprintSeen = true;
-    parentPrintEndTask();
+    const gen = parentOpenGen || parentGen;
+    if (parentOpenGen) parentAfterGen = parentOpenGen;
+    parentDispatchGen = gen;
+    parentPrintEndTask(gen);
   });
-  // Headless Chromium runs a microtask checkpoint between main-window listeners and delivers the
-  // child-frame event afterwards, but before a timer task (observed order: main listener,
-  // microtask, child-frame event, setTimeout 0). A MessageChannel task runs after the child-frame
-  // delivery and, unlike setTimeout, is not held by a fake clock in tests.
-  function parentPrintEndTask() {
-    const done = () => { parentPrintDispatch = false; endParentPrintIfDone(); };
-    try { const ch = new MessageChannel(); ch.port1.onmessage = done; ch.port2.postMessage(0); }
-    catch (e) { setTimeout(done, 0); }
-  }
   try {
     const mainMedia = window.matchMedia("print");
     const onMainMedia = event => {
-      if (event.matches) { if (parentPrintSeen) parentPrintMedia = true; return; }
-      queueMicrotask(endParentPrintIfDone);
+      if (event.matches) { if (parentOpenGen) parentPrintMedia = true; return; }
+      queueMicrotask(() => {
+        endParentPrintIfDone();
+        if (parentOpenGen && parentAfterGen !== parentOpenGen) scheduleParentFallback();
+      });
     };
     if (mainMedia.addEventListener) mainMedia.addEventListener("change", onMainMedia);
     else if (mainMedia.addListener) mainMedia.addListener(onMainMedia);
   } catch (e) {}
+  window.addEventListener("focus", recoverParentPrint);
+  window.addEventListener("pageshow", recoverParentPrint);
+  document.addEventListener("visibilitychange", () => { if (pageVisible()) recoverParentPrint(); });
   // Page-wide print media that belongs to an unrelated main-page print.
-  function parentOwnedMedia() { return parentPrintMedia; }
-  function parentPrintInProgress() { return parentPrintOpen || parentPrintDispatch; }
+  function parentOwnedMedia() { return parentPrintMedia && parentOpenGen !== 0; }
+  function parentPrintInProgress() { return parentOpenGen !== 0 || parentDispatchGen !== 0; }
+  // A trusted child-frame lifecycle event that belongs to a main-page print, not to the attempt.
+  function parentOwnsChildEvent(event) {
+    if (!event || !event.isTrusted) return false;
+    return parentDispatchGen !== 0 || parentOpenGen !== 0;
+  }
   const PRINT_FRAME_CSS = "html,body{margin:0;padding:0;background:#fff;color:#000;font-family:Georgia,serif}"
     + "dialog{display:block;position:static;border:0;margin:0;padding:0;max-width:none;max-height:none;overflow:visible;background:#fff;color:#000}"
     + "a{color:#000;overflow-wrap:anywhere}.wl-entry{border-top:1px solid #000;padding:.5rem 0;break-inside:avoid}.wl-entry h4{margin:.5rem 0}"
@@ -225,6 +290,13 @@
     frame.className = "wl-print-frame";
     frame.setAttribute("aria-hidden", "true");
     frame.setAttribute("tabindex", "-1");
+    // Round 6 (Dot bridge #177 issue 5): the print frame and everything inside it (including the
+    // copied syllabus links) is inert: not focusable, skipped by Tab / Shift+Tab and absent from
+    // the accessibility tree, while it is active and after it is released. inert does not change
+    // rendering, so print output is unaffected. (A sandbox attribute was rejected: without
+    // allow-modals Chromium does not run the frame's print(), see Round 6 notes.)
+    frame.setAttribute("inert", "");
+    try { frame.inert = true; } catch (e) {}
     frame.setAttribute("title", "Study syllabus print document");
     // Off-screen but laid out with a real size (a zero-size frame can print blank in some browsers).
     frame.style.cssText = "position:fixed;left:-10000px;top:0;width:800px;height:1100px;border:0;";
@@ -242,6 +314,7 @@
       copy.removeAttribute("aria-labelledby");
       copy.setAttribute("open", "");
       copy.querySelectorAll(".wl-actions, script, style, iframe, .wl-print-status").forEach(n => n.remove());
+      copy.querySelectorAll("a, button, input, select, textarea, [tabindex]").forEach(n => n.setAttribute("tabindex", "-1"));
       doc.body.appendChild(doc.importNode(copy, true));
       return frame;
     } catch (e) {
@@ -261,6 +334,9 @@
     syllabusPrintActive = false;
     attemptSawBeforePrint = false;
     attemptEnteredMedia = false;
+    attemptOverlappedByParent = false;
+    attemptParentGen = parentGen;
+    attemptGraceRestart = null;
     document.body.classList.remove("wl-printing"); // never set by Round 4; kept as a safety reset
     releaseFrame(frame);
     if (frame) setPrintStatus("");
@@ -279,7 +355,12 @@
       if (parentOwnedMedia()) return; // unrelated main-page print media: neither entry nor exit of this attempt
       if (frameMediaActive(frame)) { attemptEnteredMedia = true; return; }
       if (attemptEnteredMedia) { endSyllabusPrint(attemptId); return; }
-      if (parentPrintInProgress()) return; // unrelated main-page print running: do not expire the start grace
+      if (parentPrintInProgress()) {
+        // Unrelated main-page print running: do not expire the start grace. If that main-page
+        // print lost its afterprint and the page is back on screen, recover its state here too.
+        recoverParentPrint();
+        return;
+      }
       if (!attemptSawBeforePrint && Date.now() - startedAt >= PRINT_START_GRACE_MS) endSyllabusPrint(attemptId);
     }, PRINT_WATCH_INTERVAL_MS);
   }
@@ -296,6 +377,8 @@
     frame = buildPrintFrame(); // cleans up its own new frame if construction fails
     activeFrame = frame;
     syllabusPrintActive = true;
+    attemptParentGen = parentGen;
+    attemptOverlappedByParent = parentOpenGen !== 0;
     attemptSawBeforePrint = false;
     attemptEnteredMedia = frameMediaActive(frame);
     setPrintStatus("");
@@ -303,13 +386,16 @@
     const isCurrent = () => attemptId === activePrintId && activeFrame === frame;
     win.addEventListener("beforeprint", event => {
       if (!isCurrent()) return;
-      if (parentPrintDispatch && event.isTrusted) return; // unrelated main-page print delivered to this child frame
+      if (parentOwnsChildEvent(event)) return; // unrelated main-page print delivered to this child frame
       attemptSawBeforePrint = true;
       if (frameMediaActive(frame) && !parentOwnedMedia()) attemptEnteredMedia = true;
     });
     win.addEventListener("afterprint", event => {
       if (!isCurrent()) return; // completion of a released attempt: only its own iframe is affected
-      if (parentPrintDispatch && event.isTrusted) return; // unrelated main-page print delivered to this child frame
+      if (parentOwnsChildEvent(event)) return; // unrelated main-page print delivered to this child frame
+      // Round 6: a late trusted child afterprint after an overlapping main-page print may be that
+      // print's delivery, however late. It never ends an overlapped attempt.
+      if (event.isTrusted && (attemptOverlappedByParent || attemptParentGen !== parentGen)) return;
       endSyllabusPrint(attemptId);
     });
     try {

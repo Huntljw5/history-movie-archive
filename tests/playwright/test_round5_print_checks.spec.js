@@ -91,12 +91,20 @@ async function unrelatedNativePrint(page, testInfo, name) {
   return pdf;
 }
 
+// Round 6 (Dot bridge #177 issue 3): Poppler is a documented system dependency. When
+// pdftotext is missing, PDF text checks skip with an actionable message instead of ENOENT.
+function popplerAvailable() {
+  try { execFileSync("pdftotext", ["-v"], { stdio: "ignore" }); return true; }
+  catch (e) { return !(e && e.code === "ENOENT"); }
+}
+const POPPLER_SKIP = "Poppler pdftotext not found on PATH: PDF text checks skipped. Install Poppler (Debian/Ubuntu: sudo apt-get install poppler-utils; macOS: brew install poppler) and rerun. See tests/README_PLAYWRIGHT_PILOT.md.";
 function pdfText(file) {
   return execFileSync("pdftotext", ["-layout", file, "-"], { encoding: "utf8" });
 }
 
 for (const beforeprint of [true, false]) {
   test("R5-A" + (beforeprint ? "1" : "2") + ". unrelated native main-page print does not release an unresolved syllabus attempt (" + (beforeprint ? "beforeprint seen" : "no beforeprint yet, start grace pending") + ")", async ({ page }, testInfo) => {
+    test.skip(!popplerAvailable(), POPPLER_SKIP);
     await page.addInitScript(nativeRecorder, true);
     const id = await syllabusAttempt(page, { beforeprint });
     const pdf = await unrelatedNativePrint(page, testInfo, "main");
@@ -112,6 +120,11 @@ for (const beforeprint of [true, false]) {
     // Ordinary whole-page output is the normal page.
     const text = pdfText(pdf);
     expect(text).toContain("The History & War Movie Guide");
+    // Round 6 (Copilot on c8e4091): the syllabus also contains the guide name, so also require
+    // markers unique to the main page and reject syllabus-dialog markers.
+    expect(text).toContain("Two angles on the same event, sourced accuracy notes, and the history book to read next");
+    expect(text).not.toContain("Read the Book, Watch the Film: Study Syllabus");
+    expect(text).not.toContain("Print / Save as PDF");
     // (wholePagePrintUnaffected is not used here: its emulateMedia print->screen cycle is
     // page-wide print media without a main-page beforeprint, i.e. the attempt's own media exit.)
     expect(await h.mainClass(page)).toBe(false);
@@ -242,6 +255,7 @@ test("R5-B-ids. every syllabus print frame gets a unique id", async ({ page }) =
 
 // (c) actual browser printing
 test("R5-C1. native syllabus print() runs the frame print lifecycle and the syllabus print document prints to PDF", async ({ page, browser }, testInfo) => {
+  test.skip(!popplerAvailable(), POPPLER_SKIP);
   await page.addInitScript(nativeRecorder, false);
   await page.goto("/");
   await h.openSyllabus(page);
@@ -279,6 +293,8 @@ test("R5-C1. native syllabus print() runs the frame print lifecycle and the syll
   await page.pdf({ path: mainPdf });
   const mainText = pdfText(mainPdf);
   expect(mainText).toContain("The History & War Movie Guide");
+  expect(mainText).toContain("Two angles on the same event, sourced accuracy notes, and the history book to read next");
+  expect(mainText).not.toContain("Read the Book, Watch the Film: Study Syllabus");
   await testInfo.attach("native-event-log", { body: JSON.stringify(ev, null, 1), contentType: "application/json" });
 });
 
