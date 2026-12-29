@@ -475,7 +475,7 @@ def test_atomic_write_replaces_existing_reports_and_leaves_no_temp_files(tmp_pat
     assert (output / "audit-links.md").read_text() == "new markdown\n"
     assert (output / "audit-links.json").read_text() == "new json\n"
     assert sorted(p.name for p in output.iterdir()) == ["audit-links.json", "audit-links.md"]
-    assert (output / "audit-links.json").stat().st_mode & 0o777 == 0o644
+    assert (output / "audit-links.json").stat().st_mode & 0o777 == 0o600
 
 
 def test_cli_offline_malformed_url_is_reported(tmp_path, monkeypatch):
@@ -1088,9 +1088,9 @@ def test_report_permissions_use_fchmod_not_path_chmod(tmp_path, monkeypatch):
 
     monkeypatch.setattr(auditor.os, "fchmod", recording_fchmod)
     auditor.write_reports(output, tmp_path, [], ("m\n", "j\n"))
-    assert seen == [(True, 0o644), (True, 0o644)]
+    assert seen == [(True, 0o600), (True, 0o600)]
     for name in ("audit-links.md", "audit-links.json"):
-        assert (output / name).stat().st_mode & 0o777 == 0o644
+        assert (output / name).stat().st_mode & 0o777 == 0o600
 
 
 def test_report_writes_go_through_pinned_directory_descriptor(tmp_path, monkeypatch):
@@ -1499,3 +1499,259 @@ def test_trailing_semicolon_and_empty_pieces_are_kept():
 def test_semicolon_matrix_parameters_in_path_are_redacted(url):
     _assert_marker_absent("TEST-MARK", url=url)
     _assert_marker_absent("TEST-MARK", final_url=url)
+
+
+# Round 5: Dot #168 counterexamples and remaining path/write gaps (synthetic markers only).
+def _assert_marker_absent_everywhere(url, marker="TEST-MARK"):
+    from urllib.parse import unquote_plus
+    for overrides in ({"url": url}, {"final_url": url}, {"detail": "redirect to " + url},
+                      {"detail": "see " + url + " now"}):
+        markdown, encoded = _both_reports(**overrides)
+        for text in (markdown, encoded):
+            decoded = text
+            for _ in range(3):
+                decoded = unquote_plus(decoded)
+            assert marker not in text and marker not in decoded, (overrides, text)
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.invalid/a#TEST-MARK?token=abc",
+    "https://example.invalid/a#TEST-MARK?page=2",
+    "https://example.invalid/a?v=1#TEST-MARK?x=1",
+    "https://example.invalid/a#TEST-MARK%3Ftoken%3Dabc",
+    "https://example.invalid/a#%54EST-MARK?token=abc",
+    "https://example.invalid/?url=https%3A%2F%2Fx.invalid%2Fa%23TEST-MARK%3Ftoken%3Dabc",
+])
+def test_fragment_before_question_mark_is_redacted(url):
+    _assert_marker_absent_everywhere(url)
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.invalid/a?TEST-MARK=1",
+    "https://example.invalid/a?TEST-MARK=",
+    "https://example.invalid/a?v=1&TEST-MARK=1",
+    "https://example.invalid/a?v=1;TEST-MARK=1",
+    "https://example.invalid/a?%54EST-MARK=1",
+    "https://example.invalid/a?%2554EST-MARK=1",
+    "https://example.invalid/a#TEST-MARK=1",
+    "https://example.invalid/p;TEST-MARK=1",
+    "https://example.invalid/a?Test-Mark=1",
+])
+def test_secret_used_as_parameter_name_is_redacted(url):
+    _assert_marker_absent_everywhere(url)
+
+
+def test_plain_unknown_parameter_names_are_still_shown_with_redacted_values():
+    assert auditor.redact_url("https://example.invalid/a?unknown=TEST-MARK&q=x") == \
+        "https://example.invalid/a?unknown=REDACTED&q=REDACTED"
+    assert auditor.redact_url("https://example.invalid/a?token=x") == "https://example.invalid/a?token=REDACTED"
+
+
+@pytest.mark.parametrize("detail", [
+    "redirect to //example.invalid/a?token=TEST-MARK",
+    "redirect to //example.invalid/TEST-MARK",
+    "see //example.invalid/a#TEST-MARK end",
+    "(//example.invalid/reset/TEST-MARK/x)",
+    "redirect to //user:TEST-MARK@example.invalid/a",
+    "redirect to //example.invalid/a?v=TEST-MARK",
+])
+def test_protocol_relative_urls_in_detail_are_redacted(detail):
+    markdown, encoded = _both_reports(detail=detail, url=detail, final_url=detail)
+    assert "TEST-MARK" not in markdown and "TEST-MARK" not in encoded
+
+
+def test_protocol_relative_url_itself_is_redacted():
+    assert auditor.redact_url("//example.invalid/a?token=TEST-MARK") == "//example.invalid/a?token=REDACTED"
+    assert auditor.redact_url("//user:TEST-MARK@example.invalid/a") == "//REDACTED@example.invalid/a"
+
+
+def _deep(levels, inner):
+    value = inner
+    for level in range(levels):
+        value = f"https://n{level}.invalid/p?url=" + _quote(value, safe="")
+    return "https://example.invalid/?url=" + _quote(value, safe="")
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.invalid/reset/TEST-MARK/x",
+    "https://example.invalid/reset/%54EST-MARK/x",
+    "https://example.invalid/reset/%2554EST-MARK/x",
+    "https://example.invalid/t/ghp_TESTMARK0123456789abcdefghij",
+    "https://example.invalid/h/0123456789abcdef0123456789abcdef",
+    "https://example.invalid/r/aB3dE5fG6hI7jK8lM9nO0pQ1rS2t",
+    "https://example.invalid/?url=https%3A%2F%2Fx.invalid%2Freset%2FTEST-MARK",
+    "posters/TEST-MARK.jpg",
+])
+def test_secret_like_path_segments_are_redacted(url):
+    marker = "TESTMARK" if "ghp_" in url else "TEST-MARK"
+    if "0123456789abcdef" in url:
+        marker = "0123456789abcdef0123456789abcdef"
+    if "aB3dE5" in url:
+        marker = "aB3dE5fG6hI7jK8lM9nO0pQ1rS2t"
+    _assert_marker_absent_everywhere(url, marker)
+
+
+@pytest.mark.parametrize("levels", [2, 3, 4])
+def test_deep_nested_url_with_secret_path_segment_fails_closed(levels):
+    _assert_marker_absent_everywhere(_deep(levels, "https://c.invalid/reset/TEST-MARK/x"))
+    _assert_marker_absent_everywhere(_deep(levels, "https://c.invalid/plain/path"))
+
+
+def test_ordinary_path_segments_are_kept():
+    for url in ("https://www.amazon.com/dp/B00005JLXB?tag=YOURTAG-20",
+                "https://example.invalid/19853-THE-FALL-OF-THE-ROMAN-EMPIRE",
+                "https://example.invalid/files/UMagFall2017_Web.pdf",
+                "posters/hw_12_years_a_slave_2013.jpg"):
+        assert auditor.redact_url(url) == url
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.invalid/a?v=TEST-MARK",
+    "https://example.invalid/a?t=TEST-MARK",
+    "https://example.invalid/a?tag=TEST-MARK",
+    "https://example.invalid/a?id=TEST-MARK",
+    "https://example.invalid/a?page=TEST-MARK",
+    "https://example.invalid/a?format=TEST-MARK",
+    "https://example.invalid/a?utm_source=TEST-MARK",
+    "https://example.invalid/a?login=TEST-MARK",
+    "https://example.invalid/a?v=%54EST-MARK",
+    "https://example.invalid/a?list=TEST-MARK",
+    "https://example.invalid/a?feature=TEST-MARK",
+])
+def test_token_like_values_under_allowed_names_are_redacted(url):
+    _assert_marker_absent_everywhere(url)
+
+
+def test_recognized_diagnostic_values_are_kept():
+    for url in ("https://www.youtube.com/watch?v=abcdefghijk&t=30",
+                "https://www.amazon.com/dp/B000?tag=YOURTAG-20",
+                "https://example.invalid/a?id=76953569;",
+                "https://example.invalid/a?utm_source=x&utm_campaign=y",
+                "https://example.invalid/a?mode=VIEW&entry=CH045&pageId=T1_60",
+                "https://example.invalid/a?licenseType=open-access&f=763352f2",
+                "https://example.invalid/doc.pdf#page=3;"):
+        assert auditor.redact_url(url) == url
+
+
+def test_posters_check_permission_error_refuses_write(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    (root / "posters").mkdir(parents=True)
+    real_stat = os.stat
+
+    def denied(path, *args, **kwargs):
+        if isinstance(path, (str, Path)) and str(path).endswith("posters") and not kwargs.get("dir_fd"):
+            raise PermissionError(13, "simulated permission error")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(auditor.os, "stat", denied)
+    with pytest.raises((ValueError, PermissionError)):
+        auditor.write_reports(root / "out", root, [], ("m\n", "j\n"))
+    monkeypatch.undo()
+    assert not (root / "out" / "audit-links.md").exists()
+    assert not (root / "out" / "audit-links.json").exists()
+
+
+def test_posters_check_other_errors_refuse_write_but_missing_posters_is_allowed(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    (root / "posters").mkdir(parents=True)
+    real_stat = os.stat
+
+    def io_error(path, *args, **kwargs):
+        if isinstance(path, (str, Path)) and str(path).endswith("posters") and not kwargs.get("dir_fd"):
+            raise OSError(5, "simulated I/O error")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(auditor.os, "stat", io_error)
+    with pytest.raises((ValueError, OSError)):
+        auditor.write_reports(root / "out", root, [], ("m\n", "j\n"))
+    monkeypatch.undo()
+    assert not (root / "out").exists()
+    missing_root = tmp_path / "no_posters"
+    missing_root.mkdir()
+    auditor.write_reports(missing_root / "out", missing_root, [], ("m\n", "j\n"))
+    assert (missing_root / "out" / "audit-links.md").exists()
+
+
+def test_posters_replaced_by_unreadable_entry_refuses_write(tmp_path, monkeypatch):
+    if os.geteuid() == 0:
+        pytest.skip("root bypasses directory permissions")
+    root = tmp_path / "root"
+    locked = root / "locked"
+    (locked / "posters").mkdir(parents=True)
+    (root / "posters").symlink_to(locked / "posters")
+    locked.chmod(0)
+    try:
+        with pytest.raises((ValueError, PermissionError)):
+            auditor.write_reports(root / "out", root, [], ("m\n", "j\n"))
+    finally:
+        locked.chmod(0o755)
+    assert not (root / "out" / "audit-links.md").exists()
+
+
+def _open_fds():
+    return len(os.listdir("/proc/self/fd"))
+
+
+def test_report_writes_do_not_leak_file_descriptors(tmp_path):
+    output = tmp_path / "out"
+    auditor.write_reports(output, tmp_path, [], ("m\n", "j\n"))
+    before = _open_fds()
+    for _ in range(25):
+        auditor.write_reports(output, tmp_path, [], ("m2\n", "j2\n"))
+    assert _open_fds() == before
+
+
+def test_failed_rollback_keeps_recovery_copy_of_previous_report(tmp_path, monkeypatch):
+    output = tmp_path / "out"
+    output.mkdir()
+    (output / "audit-links.md").write_text("old markdown\n")
+    (output / "audit-links.json").write_text("old json\n")
+    real_replace = os.replace
+
+    def failing_replace(src, dst, *args, **kwargs):
+        src_name, dst_name = str(src), str(dst)
+        if dst_name == "audit-links.json" and ".bak." not in src_name:
+            raise OSError("simulated failure of the second replace")
+        if dst_name == "audit-links.md" and ".bak." in src_name:
+            raise OSError("simulated rollback failure")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(auditor.os, "replace", failing_replace)
+    before = _open_fds()
+    with pytest.raises(OSError):
+        auditor.write_reports(output, tmp_path, [], ("new markdown\n", "new json\n"))
+    monkeypatch.undo()
+    assert _open_fds() == before
+    recovery = output / ".audit-links.md.recovery"
+    assert recovery.read_text() == "old markdown\n"
+    assert recovery.stat().st_mode & 0o777 == 0o600
+    assert (output / "audit-links.json").read_text() == "old json\n"
+    leftovers = sorted(p.name for p in output.iterdir() if p.name.endswith(".tmp"))
+    assert leftovers == []
+
+
+def test_successful_rollback_leaves_no_recovery_files(tmp_path, monkeypatch):
+    output = tmp_path / "out"
+    output.mkdir()
+    (output / "audit-links.md").write_text("old markdown\n")
+    (output / "audit-links.json").write_text("old json\n")
+    real_replace = os.replace
+
+    def failing_second(src, dst, *args, **kwargs):
+        if str(dst) == "audit-links.json" and ".bak." not in str(src):
+            raise OSError("simulated failure of the second replace")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(auditor.os, "replace", failing_second)
+    with pytest.raises(OSError):
+        auditor.write_reports(output, tmp_path, [], ("new markdown\n", "new json\n"))
+    monkeypatch.undo()
+    assert (output / "audit-links.md").read_text() == "old markdown\n"
+    assert sorted(p.name for p in output.iterdir()) == ["audit-links.json", "audit-links.md"]
+
+
+def test_reports_are_written_owner_only(tmp_path):
+    output = tmp_path / "out"
+    auditor.write_reports(output, tmp_path, [], ("m\n", "j\n"))
+    for name in ("audit-links.md", "audit-links.json"):
+        assert (output / name).stat().st_mode & 0o777 == 0o600

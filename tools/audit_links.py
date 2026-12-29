@@ -436,10 +436,12 @@ def affiliate(url, strict):
 
 REDACTED = "REDACTED"
 # Reports keep only the values of known diagnostic query parameters (an
-# allowlist). The value of every other parameter, including names that merely
-# look harmless, is replaced with REDACTED, so a secret under an unknown or
-# free-form name (for example "q") never reaches a report. Names that look
-# sensitive are always redacted, even if they were ever added to the allowlist.
+# allowlist), and only when the value itself has a recognized diagnostic
+# shape (see DIAGNOSTIC_VALUE_SHAPES). The value of every other parameter,
+# including names that merely look harmless, is replaced with REDACTED, so a
+# secret under an unknown or free-form name (for example "q") never reaches a
+# report. Names that look sensitive are always redacted, even if they were
+# ever added to the allowlist.
 SENSITIVE_QUERY_NAME = re.compile(
     r"token|key|auth|sess|secret|sig|passw|pwd|cred|cookie|jwt|bearer|nonce|otp"
     r"|ticket|oauth|saml|csrf|xsrf|sid",
@@ -456,9 +458,61 @@ DIAGNOSTIC_QUERY_NAMES = frozenset({
     "arti_id", "blbdcomcd", "mode", "pagerowsize", "seq", "articleid",
     "pageindex", "licensetype", "file",
 })
+# A parameter name is kept in the report only if it is a diagnostic name, a
+# sensitive name (whose value is redacted anyway), or a plain lowercase word
+# of at most 20 characters. Any other name, such as a secret pasted where a
+# name belongs ("?TEST-MARK=1"), is replaced together with its value.
+PLAIN_PARAMETER_NAME = re.compile(r"[a-z][a-z0-9_.\-]{0,19}")
+# Recognized shapes for values under diagnostic names. A value under an
+# allowed name is kept only if its decoded form fully matches the shape for
+# that name; otherwise it is replaced with REDACTED, because an allowed name
+# can still carry a token or secret (for example "?v=TEST-MARK").
+_LOWER_WORD = r"[a-z][a-z0-9_]{0,31}"
+_DIGITS = r"[0-9]{1,12}"
+_GENERIC_DIAGNOSTIC_VALUE = re.compile(
+    "|".join((
+        _DIGITS,                                   # 1, 76953569
+        r"[0-9]+[a-z][a-z0-9]{0,30}",              # 763352f2
+        _LOWER_WORD,                               # en, filmography, 763352f2
+        r"[a-z]+(?:-[a-z]+)+",                     # open-access
+        r"[a-z0-9]+(?:\.[a-z0-9]+)+",              # en.wikipedia.org
+        r"[A-Z]{2,8}",                             # VIEW
+        r"[A-Z]{2}[0-9]{2,6}",                     # CH045
+        r"T[0-9]+_[0-9]+",                         # T1_60
+        r"ART[0-9]+",                              # ART002010496
+        r"/[A-Za-z0-9._~!$&()*+,;=:@%/\-]*",       # File=/en/iachr/...
+    )))
+DIAGNOSTIC_VALUE_SHAPES = {
+    # YouTube video ids are 11 characters; "lg" is used by escholarship.org.
+    "v": re.compile(r"[A-Za-z0-9_-]{11}|lg"),
+    # Start offsets in seconds, or the Korean "con" view selector.
+    "t": re.compile(r"[0-9]{1,6}s?|con"),
+    # Amazon associate tags end in "-20" (YOURTAG-20 placeholder included).
+    "tag": re.compile(r"[A-Za-z0-9-]{1,40}-20"),
+    "format": re.compile(r"json|xml|pdf"),
+    "feature": re.compile(r"[a-z_.]{1,32}"),
+    # YouTube playlist ids are long (usually 13 or more characters).
+    "list": re.compile(r"[A-Za-z0-9_-]{13,64}"),
+    "utm_source": re.compile(r"[a-z0-9._-]{1,64}"),
+    "utm_medium": re.compile(r"[a-z0-9._-]{1,64}"),
+    "utm_campaign": re.compile(r"[a-z0-9._-]{1,64}"),
+    "utm_content": re.compile(r"[a-z0-9._-]{1,64}"),
+    "utm_term": re.compile(r"[a-z0-9._-]{1,64}"),
+}
+# Path segments that look like secrets or tokens are replaced with REDACTED.
+# Ordinary slugs, numeric ids, ISBNs, Amazon ASINs and mixed-case file names
+# are kept. See _secret_like_segment.
+_SECRET_PREFIX = re.compile(
+    r"(?:gh[pousr]_|github_pat_|sk[-_](?:live|test)?_?|rk[-_](?:live|test)|xox[abprs]-|AKIA|ASIA|eyJ[A-Za-z0-9_-]{8,})")
+_HEX_SEGMENT = re.compile(r"[0-9A-Fa-f]{20,}")
+_UPPER_TOKEN_SEGMENT = re.compile(r"[A-Z0-9]+(?:[-_][A-Z0-9]+)+")
+_OPAQUE_RUN = re.compile(r"[A-Za-z0-9_-]{24,}")
 # Nested URLs (oEmbed ?url=) are followed at most this many levels deep.
 MAX_NESTED_URL_DEPTH = 2
-URL_IN_TEXT = re.compile(r"https?://[^\s\`<>\"']+", re.IGNORECASE)
+# Absolute URLs and protocol-relative URLs ("//host/path") inside detail text.
+URL_IN_TEXT = re.compile(
+    r"(?:https?://[^\s\x60<>\"']+|(?<![^\s(\[<:;=,\"'\x60])//[^\s\x60<>\"']+)",
+    re.IGNORECASE)
 _SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*:)(.*)$", re.DOTALL)
 _NESTED_SCHEME = re.compile(r"^(?:https?:)?//", re.IGNORECASE)
 
@@ -479,30 +533,82 @@ def _split_fragment(text):
     return head, sep, fragment
 
 
+def _secret_like_segment(segment):
+    """True when a path segment looks like a secret or token.
+
+    Checked on the decoded segment (percent-encoding removed up to three
+    times). A segment is secret-like when it:
+    - starts with a known credential prefix (ghp_, github_pat_, sk_live_,
+      xoxb-, AKIA, ASIA, or a JWT starting "eyJ");
+    - is a hexadecimal string of 20 or more characters (hashes, hex tokens);
+    - has no lowercase letter, contains an uppercase letter, and joins two or
+      more uppercase/digit groups with "-" or "_" (for example "TEST-MARK"),
+      unless it starts with a digit (catalog ids such as
+      "19853-THE-FALL-OF-THE-ROMAN-EMPIRE");
+    - contains an unbroken run of 32 or more letters, digits, "-" or "_" that
+      mixes uppercase, lowercase and digits and is not a readable word
+      sequence (no "-" or "_" separated word of four or more lowercase
+      letters).
+    """
+    text = _fully_unquote(segment).strip()
+    if not text:
+        return False
+    if _SECRET_PREFIX.match(text):
+        return True
+    stem = text.rsplit(".", 1)[0] if "." in text[1:] else text
+    for candidate in {text, stem}:
+        if _HEX_SEGMENT.fullmatch(candidate):
+            return True
+        if (_UPPER_TOKEN_SEGMENT.fullmatch(candidate) and re.search(r"[A-Z]", candidate)
+                and not candidate[0].isdigit()):
+            return True
+        for run in _OPAQUE_RUN.findall(candidate):
+            if not (re.search(r"[a-z]", run) and re.search(r"[A-Z]", run) and re.search(r"[0-9]", run)):
+                continue
+            # Readable file names contain words: a run of four or more
+            # lowercase letters, or a capitalized word of four or more letters.
+            words = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", run)
+            if any(len(word) >= 4 and (word.islower() or word.istitle() or word.isupper())
+                   for word in words):
+                continue
+            return True
+    return False
+
+
+def _redact_path(path):
+    """Redact secret-like segments and ";name=value" matrix parameters in a path."""
+    out = []
+    for segment in path.split("/"):
+        head, sep, matrix = segment.partition(";")
+        if _secret_like_segment(head):
+            head = REDACTED
+        if sep:
+            segment = head + sep + (redact_query(matrix) if matrix else matrix)
+        else:
+            segment = head
+        out.append(segment)
+    return "/".join(out)
+
+
 def _redact_base(base):
-    """Redact credentials (userinfo) in the authority of a URL without a query."""
+    """Redact credentials (userinfo) in the authority, and secret-like path
+    segments and matrix parameters in the path, of a URL without a query."""
     match = _SCHEME.match(base)
-    if not match or not match.group(2).startswith("//"):
+    if base.startswith("//"):
+        prefix, rest = "//", base[2:]
+    elif match and match.group(2).startswith("//"):
+        prefix, rest = match.group(1) + "//", match.group(2)[2:]
+    elif not match and ":" not in base and not base.startswith("/"):
+        # A relative catalog path, such as a poster path.
+        return _redact_path(base)
+    else:
         return base
-    scheme, rest = match.group(1), match.group(2)[2:]
     cuts = [i for i in (rest.find("/"), rest.find("?"), rest.find("#")) if i != -1]
     end = min(cuts) if cuts else len(rest)
     authority, tail = rest[:end], rest[end:]
     if "@" in authority:
         authority = REDACTED + "@" + authority.rsplit("@", 1)[1]
-    # A ";name=value" matrix parameter in the path has no query marker, so it
-    # is redacted with the same query rules.
-    slash = tail.find("/")
-    if slash != -1 and ";" in tail:
-        tail = tail[:slash] + _redact_matrix(tail[slash:])
-    return scheme + "//" + authority + tail
-
-
-def _redact_matrix(path):
-    head, sep, tail = path.partition(";")
-    if not sep:
-        return path
-    return head + sep + redact_query(tail)
+    return prefix + authority + _redact_path(tail)
 
 
 def _looks_like_nested_url(value):
@@ -514,10 +620,7 @@ def _redact_nested(key, sep, value, depth):
     if nested.startswith("//"):
         nested = "https:" + nested
     if depth >= MAX_NESTED_URL_DEPTH:
-        # Fail closed: too deep to inspect, so drop the nested value unless it
-        # carries nothing that could hide a secret.
-        if not any(ch in nested for ch in "?#@") and ";" not in nested:
-            return key + sep + value
+        # Fail closed: too deep to inspect, so drop the nested URL as a whole.
         return key + sep + REDACTED
     redacted = redact_url(nested, depth + 1)
     if redacted == nested:
@@ -534,6 +637,17 @@ def _redact_nested(key, sep, value, depth):
     return key + sep + encoded
 
 
+def _diagnostic_value_ok(name, value):
+    decoded = _fully_unquote(value).strip()
+    shape = DIAGNOSTIC_VALUE_SHAPES.get(name, _GENERIC_DIAGNOSTIC_VALUE)
+    return bool(shape.fullmatch(decoded))
+
+
+def _kept_name(key, name):
+    return (name in DIAGNOSTIC_QUERY_NAMES or bool(SENSITIVE_QUERY_NAME.search(name))
+            or bool(PLAIN_PARAMETER_NAME.fullmatch(_fully_unquote(key).strip())))
+
+
 def redact_query(query, depth=0):
     pieces = []
     # ";" separates parameters in some URLs, so split on it as well as "&".
@@ -548,14 +662,16 @@ def redact_query(query, depth=0):
             # pieces, such as a trailing ";", are kept.
             pieces.append(REDACTED if piece else piece)
             continue
-        if value == "":
-            pieces.append(piece)
-            continue
         name = _fully_unquote(key).strip().lower()
         # A sensitive name is redacted first, whatever its value looks like
         # (including a nested URL such as ?token=https%3A%2F%2F...).
         if SENSITIVE_QUERY_NAME.search(name):
-            pieces.append(key + sep + REDACTED)
+            pieces.append(key + sep + (REDACTED if value else value))
+        elif not _kept_name(key, name):
+            # The name itself is not recognizable, so it may be a secret.
+            pieces.append(REDACTED)
+        elif value == "":
+            pieces.append(piece)
         elif name not in DIAGNOSTIC_QUERY_NAMES:
             pieces.append(key + sep + REDACTED)
         elif _looks_like_nested_url(value):
@@ -563,43 +679,68 @@ def redact_query(query, depth=0):
         elif name == "url":
             # "url" is diagnostic only as a nested-URL carrier.
             pieces.append(key + sep + REDACTED)
-        else:
+        elif _diagnostic_value_ok(name, value):
             pieces.append(piece)
+        else:
+            pieces.append(key + sep + REDACTED)
     return "".join(pieces)
 
 
 def _redact_fragment(fragment, depth):
     if fragment == "":
         return fragment
-    if "=" in _fully_unquote(fragment) or "&" in fragment or ";" in fragment.strip(";"):
-        return redact_query(fragment, depth)
+    decoded = _fully_unquote(fragment)
+    if "=" in decoded or "&" in fragment or ";" in fragment.strip(";") or "?" in decoded:
+        # A "?" inside a fragment is not a query marker, but text after it can
+        # look like parameters; treat it as a separator so the part before it
+        # is classified on its own.
+        return redact_query(fragment.replace("?", "&").replace("%3F", "&").replace("%3f", "&"), depth)
     # A bare fragment (for example an implicit-flow access token) is opaque.
     return REDACTED
 
 
 def redact_url(url, depth=0):
-    """Return url with credentials, non-allowlisted query values and opaque fragments redacted."""
+    """Return url with credentials, non-allowlisted query values and names,
+    token-like diagnostic values, secret-like path segments and opaque
+    fragments redacted."""
     if not isinstance(url, str):
         return url
-    base, sep, rest = url.partition("?")
-    if not sep:
-        base, hash_sep, fragment = _split_fragment(url)
-        return _redact_base(base) + hash_sep + _redact_fragment(fragment, depth)
-    query, hash_sep, fragment = _split_fragment(rest)
-    return (_redact_base(base) + "?" + redact_query(query, depth)
-            + hash_sep + _redact_fragment(fragment, depth))
+    # The fragment starts at the first "#", even when a "?" comes after it.
+    before, hash_sep, fragment = url.partition("#")
+    base, sep, query = before.partition("?")
+    out = _redact_base(base)
+    if sep:
+        out += "?" + redact_query(query, depth)
+    if hash_sep:
+        out += "#" + _redact_fragment(fragment, depth)
+    return out
+
+
+# Relative paths written in text, such as "posters/example.jpg".
+RELATIVE_PATH_IN_TEXT = re.compile(r"(?<![\w./:@-])(?:[A-Za-z0-9._~%-]+/)+[A-Za-z0-9._~%-]+")
 
 
 def redact_text(text):
     if not isinstance(text, str):
         return text
-    return URL_IN_TEXT.sub(lambda m: redact_url(m.group(0)), text)
+    text = URL_IN_TEXT.sub(lambda m: redact_url(m.group(0)), text)
+    return RELATIVE_PATH_IN_TEXT.sub(lambda m: _redact_path(m.group(0)), text)
+
+
+_SINGLE_URL = re.compile(r"\s*(?:(?:https?:)?//)?\S*\s*", re.IGNORECASE)
 
 
 def redacted_finding(item):
     result = dict(item)
     for key in ("url", "final_url"):
-        result[key] = redact_url(result.get(key))
+        value = result.get(key)
+        # A field that is one URL is redacted as a URL. A field that carries
+        # text around a URL (including a protocol-relative "//host/...") has
+        # each URL in it redacted as text.
+        if isinstance(value, str) and not _SINGLE_URL.fullmatch(value) and URL_IN_TEXT.search(value):
+            result[key] = redact_text(value)
+        else:
+            result[key] = redact_url(value)
     result["detail"] = redact_text(result.get("detail"))
     return result
 
@@ -692,6 +833,8 @@ def reports(findings, checked_at=None):
 
 
 REPORT_NAMES = ("audit-links.md", "audit-links.json")
+# Reports can quote catalog URLs, so only the owner may read them.
+REPORT_MODE = 0o600
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 
 
@@ -739,12 +882,19 @@ def _lexical_parts(output_dir):
 
 
 def _posters_info(posters_root):
+    """Identity of the posters directory, or None if it does not exist.
+
+    Any error other than "not found" (for example a permission error) means
+    the protected directory cannot be identified, so the write is refused.
+    """
     if posters_root is None:
         return None
     try:
         return os.stat(posters_root)
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise ValueError("cannot check the posters directory; refusing to write reports") from exc
 
 
 def _open_output_dir(output_dir, posters_root=None):
@@ -820,13 +970,14 @@ def _create_temp(dir_fd, prefix, content=None, source_fd_name=None):
             else:
                 _write_all(fd, content.encode("utf-8"))
                 # Permissions are set on the open descriptor, never by path name.
-                os.fchmod(fd, 0o644)
+                os.fchmod(fd, REPORT_MODE)
             os.fsync(fd)
         except BaseException:
             os.close(fd)
             _unlink_at(dir_fd, name)
             raise
-        return name, fd
+        os.close(fd)
+        return name
     raise OSError("could not create a temporary report file")
 
 
@@ -876,19 +1027,20 @@ def write_reports(output_dir, root, inputs, contents):
         os.close(dir_fd)
         raise
     temps = []      # new report contents, staged beside their targets
-    backups = []    # copies of the previous reports, for pair rollback
+    backups = {}    # name -> private copy of the previous report, for pair rollback
     replaced = []   # (name, existed_before)
+    keep_backups = set()  # backups kept as recovery files after a failed rollback
     try:
         for name in REPORT_NAMES:
             _check_destination(dir_fd, name, inputs, input_infos)
         # Stage both new reports through the pinned directory descriptor first,
         # so a failed write never touches the existing reports.
         for name, content in zip(REPORT_NAMES, contents):
-            temps.append((_create_temp(dir_fd, f".{name}.", content=content)[0], name))
+            temps.append((_create_temp(dir_fd, f".{name}.", content=content), name))
         # Keep a private copy of each previous report before replacing anything.
         for name in REPORT_NAMES:
             if _stat_at(dir_fd, name) is not None:
-                backups.append((_create_temp(dir_fd, f".{name}.bak.", source_fd_name=name)[0], name))
+                backups[name] = _create_temp(dir_fd, f".{name}.bak.", source_fd_name=name)
         try:
             for temporary, name in temps:
                 _check_destination(dir_fd, name, inputs, input_infos)
@@ -898,18 +1050,34 @@ def write_reports(output_dir, root, inputs, contents):
         except BaseException:
             # Pair rollback: if the second replace fails after the first
             # succeeded, restore the first report to its previous state so the
-            # pair is never a mix of old and new files.
+            # pair is never a mix of old and new files. If a restore itself
+            # fails, the backup copy is kept under a recognizable recovery
+            # name instead of being deleted.
             for name, existed in reversed(replaced):
-                backup = next((b for b, n in backups if n == name), None)
-                if existed and backup is not None:
-                    os.replace(backup, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-                elif not existed:
-                    _unlink_at(dir_fd, name)
+                backup = backups.get(name)
+                try:
+                    if existed and backup is not None:
+                        os.replace(backup, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                        del backups[name]
+                    elif not existed:
+                        _unlink_at(dir_fd, name)
+                except OSError:
+                    if backup is not None:
+                        recovery = f".{name}.recovery"
+                        try:
+                            os.replace(backup, recovery, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                            backups[name] = recovery
+                        except OSError:
+                            pass
+                        keep_backups.add(backups[name])
             raise
         os.fsync(dir_fd)
     finally:
-        for temporary, _ in temps + backups:
+        for temporary, _ in temps:
             _unlink_at(dir_fd, temporary)
+        for backup in backups.values():
+            if backup not in keep_backups:
+                _unlink_at(dir_fd, backup)
         os.close(dir_fd)
 
 

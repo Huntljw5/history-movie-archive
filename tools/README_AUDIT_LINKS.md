@@ -18,10 +18,12 @@ compatibility), the auditor makes no network or DNS requests. It still runs
 the local URL syntax checks (see below) and checks local posters and
 affiliate tags. Network checks run only when `--live` (or its alias
 `--online`) is given explicitly; `--live` and `--offline` cannot be combined.
-The manual-only GitHub Actions workflow is also offline by default, because
-it never passes `--live` unless its `offline` input is explicitly set to
-`false`. Until the owner approves live
-checks and sets rate limits and a total time budget, keep audits offline.
+The manual-only GitHub Actions workflow is also offline: it never passes
+`--live` or `--online`, whatever its `offline` input is set to (the input
+defaults to `false`, and `--offline` is passed only when it is `true`).
+Because offline is the CLI default, every workflow run is offline. Live
+workflow runs stay disabled until the owner approves live
+checks and sets rate limits and a total time budget; until then, keep audits offline.
 
 The default reports are deterministic for identical inputs and check results.
 Use `--checked-at <text>` to explicitly include a timestamp or other check
@@ -130,32 +132,71 @@ symlinked component followed by `..` (for example
 the walk, the directory actually reached is checked again, and the output
 directory is refused if it is the `posters` directory or lies inside it,
 before any report or subdirectory is created there. Both reports are first written to temporary files created relative
-to that descriptor, flushed, and given mode `0644` with `os.fchmod` on the
+to that descriptor, flushed, and given mode `0600` (owner read/write only) with `os.fchmod` on the
 open file descriptor (never by path name). The previous reports are copied
 aside first; then each new report is moved into place with `os.replace`
 relative to the descriptor. If writing fails, the previous report files are
 left unchanged and no temporary files remain. If the second replace fails
 after the first succeeded, the first report is rolled back to its previous
 state (or removed if it did not exist before), so the `.md` and `.json`
-reports are never left as a mix of old and new files. Still use a dedicated
-output directory.
+reports are never left as a mix of old and new files. If that rollback itself
+fails, the saved copy of the previous report is kept as
+`.audit-links.md.recovery` or `.audit-links.json.recovery` (mode `0600`)
+instead of being deleted, so it can be restored by hand. Temporary report
+files are closed as soon as they are written, so repeated writes do not leak
+file descriptors. If checking the `posters` directory fails for any reason
+other than it not existing (for example a permission error), the write is
+refused. Still use a dedicated output directory.
 
-URLs in reports are redacted with an allowlist: in both `audit-links.md` and
-`audit-links.json`, in `url`, in `final_url`, and in URLs inside `detail`,
-only the values of known diagnostic query parameters are kept (for example
-the affiliate `tag`, the YouTube video id `v` and `t`, `utm_*`, `page`, and
-the other names listed in `DIAGNOSTIC_QUERY_NAMES`). The value of every other
-parameter is replaced with `REDACTED`, including unknown or free-form names
-such as `q`. A parameter whose name looks sensitive (for example `token`,
-`key`, `api_key`, `auth`, `session`, `secret`, `sig`, `signature`,
-`password`, or `credential`) is always redacted, even when its value is
-itself a URL. Parameters separated by `;` are treated like those separated
-by `&`. Nested URLs such as the YouTube oEmbed `url=` parameter are redacted
-recursively, at most two levels deep; a deeper nested URL that carries a
-query, fragment, or credentials is replaced with `REDACTED`. Credentials in
-the URL (`user:password@host`) and bare fragments are replaced with
-`REDACTED`; fragments written as parameters, such as `#page=3`, follow the
-same allowlist. A non-empty query piece with no name, and `;name=value`
-matrix parameters in the path, are redacted too. Other path segments are not
-redacted. Affiliate checks run on the
+URLs in reports are redacted with an allowlist, on the safest path: in both
+`audit-links.md` and `audit-links.json`, in `url`, in `final_url`, and in
+URLs inside `detail` (absolute `https://...` and protocol-relative
+`//host/...` URLs, plus relative paths such as `posters/...`).
+
+- **Fragment first.** The fragment starts at the first `#`, even when a
+  `?` comes after it, so `#TEST-MARK?token=abc` is treated as a fragment.
+  Inside a fragment, `?` is treated as a separator, so the part before it is
+  classified on its own.
+- **Parameter names.** A parameter name is kept only if it is a diagnostic
+  name (listed in `DIAGNOSTIC_QUERY_NAMES`), a sensitive name (whose value is
+  redacted anyway), or a plain lowercase word of at most 20 characters. Any
+  other name, such as a secret pasted where a name belongs
+  (`?TEST-MARK=1`), is replaced, together with its value, with `REDACTED`.
+- **Values under allowed names are checked too.** A value under a diagnostic
+  name is kept only if its decoded form fully matches the recognized shape
+  for that name (`DIAGNOSTIC_VALUE_SHAPES`, or the generic shapes in
+  `_GENERIC_DIAGNOSTIC_VALUE`). For example, `v` must be an 11-character
+  YouTube video id or `lg`, `tag` must be an Amazon tag ending in `-20`,
+  `t` must be a start offset in seconds or `con`, and most other names
+  accept digits, lowercase words, or a few catalog id shapes such as
+  `CH045`, `T1_60` and `ART002010496`. Anything else, such as
+  `?v=TEST-MARK`, is replaced with `REDACTED`.
+- The value of every parameter whose name is not on the allowlist is
+  replaced with `REDACTED`, including unknown or free-form names such as
+  `q`. A parameter whose name looks sensitive (for example `token`,
+  `key`, `api_key`, `auth`, `session`, `secret`, `sig`, `signature`,
+  `password`, or `credential`) is always redacted, even when its value is
+  itself a URL. Parameters separated by `;` are treated like those separated
+  by `&`. A non-empty query piece with no name is redacted.
+- Nested URLs such as the YouTube oEmbed `url=` parameter are redacted
+  recursively, at most two levels deep; a deeper nested URL is replaced as a
+  whole with `REDACTED`.
+- Credentials in the URL (`user:password@host`) and bare fragments are
+  replaced with `REDACTED`; fragments written as parameters, such as
+  `#page=3`, follow the same rules as query parameters.
+- **Path segments.** `;name=value` matrix parameters in the path follow the
+  query rules. A path segment is also replaced with `REDACTED` when its
+  decoded form looks like a secret or token: it starts with a known
+  credential prefix (`ghp_`, `github_pat_`, `sk_live_`, `xoxb-`, `AKIA`,
+  `ASIA`, or a JWT starting `eyJ`); it is a hexadecimal string of 20 or more
+  characters; it has no lowercase letter, contains an uppercase letter, and
+  joins uppercase/digit groups with `-` or `_` without starting with a
+  digit (for example `TEST-MARK`); or it contains an unbroken run of 24 or
+  more letters, digits, `-` or `_` that mixes uppercase, lowercase and
+  digits and contains no readable word of four or more letters. Ordinary
+  slugs, numeric ids and readable file names are kept. This is a heuristic:
+  a short or word-like secret in a path can still be missed, so reports
+  should be treated as private.
+
+Affiliate checks run on the
 original URLs before redaction.
