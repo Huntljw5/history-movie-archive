@@ -2000,3 +2000,44 @@ def test_readme_documents_recovery_limits_and_no_concurrent_runs():
     assert "Concurrent runs" in readme and "not supported" in readme
     assert ".recovery.<random>" in readme
     assert "directory sync" in readme
+
+
+# Round 6 follow-up: Copilot spot-check of a82693b, three high findings (synthetic markers only).
+@pytest.mark.parametrize("url", [
+    "https://example.invalid/reset%2Fghp_testmark0123456789abcdefghij",
+    "https://example.invalid/reset%252Fghp_testmark0123456789abcdefghij",
+    "https://example.invalid/reset%2FTEST-MARK",
+    "https://example.invalid/reset%2F0123456789abcdef0123456789abcdef",
+])
+def test_encoded_slash_in_path_does_not_hide_secret_subsegment(url):
+    marker = ("testmark" if "testmark" in url else "TEST-MARK" if "TEST-MARK" in url
+              else "0123456789abcdef0123456789abcdef")
+    _assert_marker_absent_everywhere(url, marker)
+
+
+@pytest.mark.parametrize("url", [
+    " https://user:TEST-MARK@example.invalid/a",
+    "\thttps://user:TEST-MARK@example.invalid/a",
+    "https://user:TEST-MARK@example.invalid/a ",
+])
+def test_surrounding_whitespace_does_not_bypass_credential_redaction(url):
+    for overrides in ({"url": url}, {"final_url": url}):
+        markdown, encoded = _both_reports(**overrides)
+        assert "TEST-MARK" not in markdown and "TEST-MARK" not in encoded
+    assert auditor.redact_url(url).strip() == "https://REDACTED@example.invalid/a"
+    assert auditor.redact_url(url)[:1] == url[:1] or auditor.redact_url(url)[-1:] == url[-1:]
+
+
+def test_parser_error_details_do_not_quote_credentials(tmp_path):
+    bad = "https://user:TEST-MARK@example.invalid\uff0f/a"
+    (tmp_path / "data.json").write_text(json.dumps({"films": [
+        {"film_id": "x", "title": "x", "accuracy_source": bad}]}))
+    (tmp_path / "extended_archive.json").write_text(json.dumps({"titles": []}))
+    findings = auditor.audit(tmp_path, [
+        ("data.json", auditor.load_catalog(tmp_path / "data.json", "films")),
+        ("extended_archive.json", auditor.load_catalog(tmp_path / "extended_archive.json", "titles")),
+    ], offline=True)
+    markdown, encoded = auditor.reports(findings)
+    assert "TEST-MARK" not in markdown and "TEST-MARK" not in encoded
+    details = [f["detail"] for f in findings if f["url"] == bad]
+    assert details and all(d == "invalid URL: URL cannot be parsed" for d in details)

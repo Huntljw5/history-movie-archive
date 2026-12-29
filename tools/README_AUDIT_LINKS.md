@@ -235,6 +235,13 @@ URLs inside `detail` (absolute `https://...` and protocol-relative
   kinds of nesting. A nested value is decoded only until it looks like a
   URL, so separators that belong to the nested URL are not mistaken for
   outer separators.
+- A path segment that contains an encoded slash (`%2F`) is also checked
+  subsegment by subsegment after decoding, so `reset%2FTEST-MARK` is
+  redacted like `reset/TEST-MARK`.
+- Surrounding whitespace does not hide a URL from redaction, so credentials
+  in ` https://user:password@host/` are still replaced.
+- When a URL cannot be parsed, the report detail gives a fixed reason and
+  never quotes the parser's own error text, which can include credentials.
 - Root-relative paths such as `/reset/TEST-MARK`, in `url`, `final_url` or
   `detail`, are redacted like relative paths such as `reset/TEST-MARK`.
 - Credentials in the URL (`user:password@host`) and bare fragments are

@@ -86,7 +86,27 @@ def parse_url(url):
             raise ValueError("invalid host or port")
         return parsed, host, port
     except (ValueError, UnicodeError) as exc:
-        raise ValueError(f"invalid URL: {exc}") from exc
+        # Parser messages can quote the authority, including any credentials
+        # (for example a Unicode-normalization error quoting the netloc), so
+        # only a fixed diagnostic is reported.
+        raise ValueError(f"invalid URL: {_safe_parse_reason(exc)}") from exc
+
+
+_SAFE_PARSE_REASONS = (
+    "expected an absolute HTTP(S) URL without credentials or whitespace",
+    "empty port",
+    "invalid host or port",
+)
+
+
+def _safe_parse_reason(exc):
+    """Return a fixed reason for a URL parser failure, never the parser's own text."""
+    text = str(exc)
+    if text in _SAFE_PARSE_REASONS:
+        return text
+    if isinstance(exc, UnicodeError):
+        return "host or URL cannot be encoded"
+    return "URL cannot be parsed"
 
 
 def syntax_problem(url, trailer=False):
@@ -581,6 +601,10 @@ def _secret_like_segment(segment):
         return False
     if _SECRET_PREFIX.match(text):
         return True
+    # An encoded slash keeps several segments together, for example
+    # "reset%2Fghp_..."; check each decoded subsegment as well.
+    if "/" in text and any(_secret_like_segment(part) for part in text.split("/") if part):
+        return True
     stem = text.rsplit(".", 1)[0] if "." in text[1:] else text
     for candidate in {text, stem}:
         if _HEX_SEGMENT.fullmatch(candidate):
@@ -837,6 +861,14 @@ def redact_url(url, depth=0):
     fragments redacted."""
     if not isinstance(url, str):
         return url
+    # Surrounding whitespace is kept, but does not hide the scheme from
+    # authority redaction (for example " https://user:password@host/").
+    lead = url[:len(url) - len(url.lstrip())]
+    rest = url[len(lead):]
+    trail = rest[len(rest.rstrip()):]
+    core = rest[:len(rest) - len(trail)] if trail else rest
+    if lead or trail:
+        return lead + redact_url(core, depth) + trail
     # The fragment starts at the first "#", even when a "?" comes after it.
     before, hash_sep, fragment = url.partition("#")
     base, sep, query = before.partition("?")
