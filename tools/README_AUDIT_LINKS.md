@@ -162,6 +162,8 @@ URLs inside `detail` (absolute `https://...` and protocol-relative
   redacted anyway), or a plain lowercase word of at most 20 characters. Any
   other name, such as a secret pasted where a name belongs
   (`?TEST-MARK=1`), is replaced, together with its value, with `REDACTED`.
+  A name whose decoded form contains a known credential prefix is also
+  replaced as a whole, even if it contains a sensitive word such as `key`.
 - **Values under allowed names are checked too.** A value under a diagnostic
   name is kept only if its decoded form fully matches the recognized shape
   for that name (`DIAGNOSTIC_VALUE_SHAPES`, or the generic shapes in
@@ -171,6 +173,11 @@ URLs inside `detail` (absolute `https://...` and protocol-relative
   accept digits, lowercase words, or a few catalog id shapes such as
   `CH045`, `T1_60` and `ART002010496`. Anything else, such as
   `?v=TEST-MARK`, is replaced with `REDACTED`.
+  A value that matches its shape is still replaced with `REDACTED` when it
+  contains a known credential prefix (for example `ghp_`, `github_pat_`,
+  `sk_live_`, `xoxb-`), when it looks like a hex or opaque token, or when a
+  path segment inside it looks secret-like (for example
+  `?file=/reset/TEST-MARK`).
 - The value of every parameter whose name is not on the allowlist is
   replaced with `REDACTED`, including unknown or free-form names such as
   `q`. A parameter whose name looks sensitive (for example `token`,

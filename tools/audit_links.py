@@ -503,7 +503,12 @@ DIAGNOSTIC_VALUE_SHAPES = {
 # Ordinary slugs, numeric ids, ISBNs, Amazon ASINs and mixed-case file names
 # are kept. See _secret_like_segment.
 _SECRET_PREFIX = re.compile(
-    r"(?:gh[pousr]_|github_pat_|sk[-_](?:live|test)?_?|rk[-_](?:live|test)|xox[abprs]-|AKIA|ASIA|eyJ[A-Za-z0-9_-]{8,})")
+    r"(?:gh[pousr]_|github_pat_|sk[-_](?:live|test)?_?|rk[-_](?:live|test)|xox[abprs]-|AKIA|ASIA|eyJ[A-Za-z0-9_-]{8,})",
+    re.IGNORECASE)
+# The same prefixes anywhere inside a decoded parameter name or value.
+_SECRET_PREFIX_ANYWHERE = re.compile(
+    r"(?:gh[pousr]_|github_pat_|sk[-_](?:live|test)_|xox[abprs]-|AKIA[0-9A-Z]{12}|ASIA[0-9A-Z]{12}|eyJ[A-Za-z0-9_-]{8,}\.)",
+    re.IGNORECASE)
 _HEX_SEGMENT = re.compile(r"[0-9A-Fa-f]{20,}")
 _UPPER_TOKEN_SEGMENT = re.compile(r"[A-Z0-9]+(?:[-_][A-Z0-9]+)+")
 _OPAQUE_RUN = re.compile(r"[A-Za-z0-9_-]{24,}")
@@ -572,6 +577,24 @@ def _secret_like_segment(segment):
                    for word in words):
                 continue
             return True
+    return False
+
+
+def _contains_secret_prefix(text):
+    return bool(_SECRET_PREFIX_ANYWHERE.search(_fully_unquote(text)))
+
+
+def _secret_like_value(value):
+    """True when a decoded query value, or any path segment inside it, looks
+    like a secret or token, or contains a known credential prefix."""
+    decoded = _fully_unquote(value).strip()
+    if _contains_secret_prefix(decoded):
+        return True
+    if _secret_like_segment(decoded) and not _UPPER_TOKEN_SEGMENT.fullmatch(decoded):
+        return True
+    # Path segments inside the value, for example file=/reset/SECRET-NAME.
+    if "/" in decoded:
+        return any(_secret_like_segment(part) for part in decoded.split("/") if part)
     return False
 
 
@@ -665,7 +688,11 @@ def redact_query(query, depth=0):
         name = _fully_unquote(key).strip().lower()
         # A sensitive name is redacted first, whatever its value looks like
         # (including a nested URL such as ?token=https%3A%2F%2F...).
-        if SENSITIVE_QUERY_NAME.search(name):
+        if _contains_secret_prefix(key):
+            # The name itself carries a credential, even if it also looks
+            # like a sensitive name such as api_key_....
+            pieces.append(REDACTED)
+        elif SENSITIVE_QUERY_NAME.search(name):
             pieces.append(key + sep + (REDACTED if value else value))
         elif not _kept_name(key, name):
             # The name itself is not recognizable, so it may be a secret.
@@ -679,7 +706,7 @@ def redact_query(query, depth=0):
         elif name == "url":
             # "url" is diagnostic only as a nested-URL carrier.
             pieces.append(key + sep + REDACTED)
-        elif _diagnostic_value_ok(name, value):
+        elif _diagnostic_value_ok(name, value) and not _secret_like_value(value):
             pieces.append(piece)
         else:
             pieces.append(key + sep + REDACTED)

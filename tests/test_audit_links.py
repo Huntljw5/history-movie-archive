@@ -1763,3 +1763,33 @@ def test_reports_are_written_owner_only(tmp_path):
     auditor.write_reports(output, tmp_path, [], ("m\n", "j\n"))
     for name in ("audit-links.md", "audit-links.json"):
         assert (output / name).stat().st_mode & 0o777 == 0o600
+
+
+# Round 5 follow-up: Copilot spot-check of b7cc904 (synthetic markers only).
+@pytest.mark.parametrize("url", [
+    "https://example.invalid/a?file=/reset/ghp_testmark0123456789abcdefghij",
+    "https://example.invalid/a?file=%2Freset%2Fghp_testmark0123456789abcdefghij",
+    "https://example.invalid/a?file=/reset/TEST-MARK",
+    "https://example.invalid/a?utm_source=ghp_testmark0123456789abcdefghij",
+    "https://example.invalid/a?list=ghp_testmark0123456789abcdefghij",
+    "https://example.invalid/a?utm_content=xoxb-testmark-0123456789",
+    "https://example.invalid/a?id=0123456789abcdef01234567",
+])
+def test_credential_like_values_under_allowed_names_are_redacted(url):
+    marker = "TEST-MARK" if "TEST-MARK" in url else ("testmark" if "testmark" in url else "0123456789abcdef01234567")
+    _assert_marker_absent_everywhere(url, marker)
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.invalid/a?api_key_ghp_1234567890abcdef1234567890abcdef12345678=1",
+    "https://example.invalid/a?token_github_pat_11ABCDEFG0123456789_abcdefghijklmnop=1",
+    "https://example.invalid/a?v=1&session_xoxb-1234567890-abcdefghij=1",
+])
+def test_credential_embedded_in_parameter_name_redacts_whole_parameter(url):
+    markdown, encoded = _both_reports(url=url, final_url=url, detail="redirect to " + url)
+    for text in (markdown, encoded):
+        assert "1234567890abcdef" not in text
+        assert "11ABCDEFG0123456789" not in text
+        assert "xoxb-1234567890" not in text
+    assert auditor.redact_url(url).count("REDACTED") >= 1
+    assert "ghp_" not in auditor.redact_url(url) and "github_pat_" not in auditor.redact_url(url)
