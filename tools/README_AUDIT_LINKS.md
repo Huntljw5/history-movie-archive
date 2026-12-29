@@ -155,5 +155,7 @@ recursively, at most two levels deep; a deeper nested URL that carries a
 query, fragment, or credentials is replaced with `REDACTED`. Credentials in
 the URL (`user:password@host`) and bare fragments are replaced with
 `REDACTED`; fragments written as parameters, such as `#page=3`, follow the
-same allowlist. Path segments are not redacted. Affiliate checks run on the
+same allowlist. A non-empty query piece with no name, and `;name=value`
+matrix parameters in the path, are redacted too. Other path segments are not
+redacted. Affiliate checks run on the
 original URLs before redaction.

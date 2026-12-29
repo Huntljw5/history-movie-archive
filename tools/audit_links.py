@@ -490,7 +490,19 @@ def _redact_base(base):
     authority, tail = rest[:end], rest[end:]
     if "@" in authority:
         authority = REDACTED + "@" + authority.rsplit("@", 1)[1]
+    # A ";name=value" matrix parameter in the path has no query marker, so it
+    # is redacted with the same query rules.
+    slash = tail.find("/")
+    if slash != -1 and ";" in tail:
+        tail = tail[:slash] + _redact_matrix(tail[slash:])
     return scheme + "//" + authority + tail
+
+
+def _redact_matrix(path):
+    head, sep, tail = path.partition(";")
+    if not sep:
+        return path
+    return head + sep + redact_query(tail)
 
 
 def _looks_like_nested_url(value):
@@ -531,9 +543,10 @@ def redact_query(query, depth=0):
             continue
         key, sep, value = piece.partition("=")
         if not sep:
-            # A bare query piece has no name to classify it; keep it only if it
-            # cannot be hiding an assignment.
-            pieces.append(piece if "=" not in _fully_unquote(piece) else REDACTED)
+            # A bare query piece has no name to classify it, so a non-empty one
+            # (for example "?v=abc;SECRET" or "?SECRET") is redacted. Empty
+            # pieces, such as a trailing ";", are kept.
+            pieces.append(REDACTED if piece else piece)
             continue
         if value == "":
             pieces.append(piece)

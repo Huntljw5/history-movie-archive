@@ -1470,3 +1470,32 @@ def test_cli_output_dir_symlink_dotdot_into_posters_exits_2(tmp_path, monkeypatc
     assert "audit error" in capsys.readouterr().err
     assert _snapshot(root / "posters") == before_posters
     assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.invalid/?v=abc;TEST-MARK",
+    "https://example.invalid/?TEST-MARK",
+    "https://example.invalid/?v=abc&TEST-MARK",
+    "https://example.invalid/x#page=1;TEST-MARK",
+    "https://example.invalid/?feature=share;TEST-MARK;",
+])
+def test_bare_query_pieces_without_a_name_are_redacted(url):
+    _assert_marker_absent("TEST-MARK", url=url)
+    _assert_marker_absent("TEST-MARK", final_url=url)
+    _assert_marker_absent("TEST-MARK", detail=f"see {url} now")
+
+
+def test_trailing_semicolon_and_empty_pieces_are_kept():
+    for url in ("https://example.invalid/a?id=76953569;", "https://example.invalid/doc.pdf#page=3;"):
+        assert auditor.redact_url(url) == url
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.invalid/path;jsessionid=TEST-MARK/x",
+    "https://example.invalid/;TEST-MARK",
+    "https://example.invalid/p;token=https%3A%2F%2Fx.invalid%2FTEST-MARK?v=1",
+    "https://example.invalid/?url=https%3A%2F%2Fx.invalid%2F%3Bq%3DTEST-MARK",
+])
+def test_semicolon_matrix_parameters_in_path_are_redacted(url):
+    _assert_marker_absent("TEST-MARK", url=url)
+    _assert_marker_absent("TEST-MARK", final_url=url)
